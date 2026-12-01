@@ -71,6 +71,8 @@ public:
     void writeSpiCnt(uint16_t mask, uint16_t value);
     void writeSpiData(uint8_t value);
 
+    static uint16_t crc16(uint32_t value, uint8_t *data, size_t size);
+
 private:
     Core *core;
 
@@ -118,7 +120,6 @@ private:
     uint16_t spiCnt = 0;
     uint8_t spiData = 0;
 
-    static uint16_t crc16(uint32_t value, uint8_t *data, size_t size);
     static void writeNickname(uint8_t *settings);
     size_t apOffset();
     void loadWfcSettings();

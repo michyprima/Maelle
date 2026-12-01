@@ -32,6 +32,8 @@ public:
     uint8_t readData() { return i2cData; }
     uint8_t readCnt() { return i2cCnt; }
     uint8_t volume() { return mcuVolume; }
+    uint8_t bootFlag() { return mcuBootFlag; }
+    void setBootFlag(uint8_t value) { mcuBootFlag = value; }
 
     void writeData(uint8_t value);
     void writeCnt(uint8_t value);
@@ -46,6 +48,7 @@ private:
     uint8_t i2cData = 0;
     uint8_t i2cCnt = 0;
     uint8_t mcuVolume = 0x1F; // MCU register 0x40, the volume level from 0 to 31
+    uint8_t mcuBootFlag = 0; // MCU register 0x70, set before a reset to tell the DSi menu it's a warm boot
 
     uint8_t readMcu();
     void writeMcu(uint8_t value, bool last);

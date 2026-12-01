@@ -46,6 +46,7 @@ uint8_t I2c::readMcu() {
     switch (regAddr++) {
         case 0x20: return 0xF; // Battery (full)
         case 0x40: return mcuVolume;
+        case 0x70: return mcuBootFlag;
 
     default:
         // Catch reads from unknown MCU registers
@@ -72,6 +73,11 @@ void I2c::writeMcu(uint8_t value, bool last) {
 
     case 0x40: // Volume, which software like DSi Sound's slider sets as well as the volume buttons
         mcuVolume = value & 0x1F;
+        return;
+
+    case 0x70: // Boot flag, the first thing the DSi's boot code reads: DSi Sound sets it to 1 just before resetting for the
+        // menu, and the MCU keeps it through the reset, so the launcher parameters are kept and the warning screen skipped
+        mcuBootFlag = value;
         return;
 
     default:

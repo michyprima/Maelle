@@ -70,6 +70,8 @@ public:
     void saveState(FILE *file);
     void loadState(FILE *file, uint32_t version);
     void allocRam(bool dsi);
+    uint8_t *mainRam() { return ram; }
+    uint32_t mainRamSize() { return ramSize; }
 
     bool loadBios9();
     bool loadBios7();

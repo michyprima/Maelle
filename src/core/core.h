@@ -233,6 +233,11 @@ public:
 
     Atomic32<bool> running;
     Atomic32<bool> restartRequested; // Set when the DSi asks to be reset, for frontends to create a new core
+
+    // Main RAM a DSi reset left for the next core, which then starts from the DSi menu in DSi mode: a reset doesn't clear
+    // main RAM, and the launcher parameters left at 2000300h tell the menu to skip its warning screen, or what to launch
+    static std::vector<uint8_t> resetRam;
+    static uint8_t resetBootFlag; // The MCU's boot flag, which a reset keeps too
     std::atomic<bool> frameEnded{false}; // Set at the end of each frame, for frontends that pace frames themselves
     EventQueue events;
     std::function<void()> tasks[MAX_TASKS];
@@ -277,12 +282,14 @@ public:
     }
     bool jitLineHasCode(uint8_t *host) { return jit.lineHasCode(host) || jit7.lineHasCode(host); }
     void schedule(SchedTask task, uint32_t cycles);
+    bool keepResetRam();
     void enterGbaMode();
     void endFrame();
 
 private:
     friend class SaveStates; // Picks which CPUs run after loading their states
     bool realGbaBios;
+    uint64_t dsiWareTitle = 0; // The title ID of DSiWare booted directly, which can't be launched from the DSi menu
     void (*runFunc)(Core&) = &Interpreter::runCoreNds<false>;
     std::chrono::steady_clock::time_point lastFpsTime;
     int fpsCount = 0;

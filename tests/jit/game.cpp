@@ -620,7 +620,7 @@ const char *stateLayout(const char *type) {
 int main(int argc, char **argv) {
     if (argc < 5) {
         printf("Usage: game <system files folder> <NDS or GBA ROM, or - for none> <interp|portable|native|clear|set> <frames> [fast] [dsi] [firmware] [press=N] "
-            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz] [state=save:load] [statefile=path] [headphones=N] [results=path] [ram=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path]\n");
+            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz] [state=save:load] [statefile=path] [headphones=N] [results=path] [ram=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
         return 2;
     }
     std::string files = argv[1], mode = argv[3];
@@ -629,7 +629,7 @@ int main(int argc, char **argv) {
     bool fast = false, dsi = false, firmware = false, window = false, wifi = false, realtime = false, input = false;
     bool threads = false, worker3D = false, stress = false, audio = false, highRes = false;
     bool ring = false;
-    std::string ppm, results, ramFile, wav, ringWav, sdImage, romtest, stateFile;
+    std::string ppm, results, ramFile, wav, ringWav, sdImage, romtest, stateFile, keepRam, resetRam;
     std::map<int, int> late; // Frames the console would take longer than a refresh over, and how many refreshes they take
     struct Dump { uint32_t address, size; std::string path; };
     std::vector<Dump> dumps;
@@ -674,6 +674,8 @@ int main(int argc, char **argv) {
                 (uint32_t)strtoul(arg.c_str() + c1 + 1, nullptr, 16), arg.substr(c2 + 1) });
         }
         else if (arg.rfind("romtest=", 0) == 0) romtest = arg.substr(8); // Where tests/rom's ROM saves its results
+        else if (arg.rfind("keepram=", 0) == 0) keepRam = arg.substr(8); // Where a DSi reset to the menu saves RAM + boot flag
+        else if (arg.rfind("resetram=", 0) == 0) resetRam = arg.substr(9); // Start from that RAM, as after such a reset
         else if (arg.rfind("wav=", 0) == 0) { wav = arg.substr(4); audio = true; }
         else if (arg == "ring") ring = audio = true; // Play the sound through the ring as the console does, see playRefresh
         else if (arg.rfind("ringwav=", 0) == 0) { ringWav = arg.substr(8); ring = audio = true; }
@@ -768,6 +770,15 @@ int main(int argc, char **argv) {
 #else
     if (!romtest.empty()) fatal("romtest needs JIT_TEST_CFLAGS=-DROM_TEST");
 #endif
+    if (!resetRam.empty()) {
+        // The main RAM a DSi reset kept, which starts the core from the DSi menu as the console's frontend does
+        FILE *file = fopen(resetRam.c_str(), "rb");
+        if (!file) fatal("couldn't read %s", resetRam.c_str());
+        Core::resetRam.resize(0x1000000);
+        if (fread(Core::resetRam.data(), 1, 0x1000000, file) != 0x1000000 || fread(&Core::resetBootFlag, 1, 1, file) != 1)
+            fatal("%s isn't a keepram= file", resetRam.c_str());
+        fclose(file);
+    }
     try {
         // A GBA ROM starts GBA mode directly, with the GBA BIOS from the system files
         // A GB ROM does too, in MiGoomba as the app runs it, built by make in its submodule
@@ -954,7 +965,7 @@ int main(int argc, char **argv) {
         if (shots && !ppm.empty() && i % shots == 0) savePpm(ppm + "." + std::to_string(i) + ".ppm");
 
         // The DSi asking to be reset, as it does to go back to the menu, ends the run, since the harness can't start
-        // a new core; the NAND is left as it was for the next run
+        // a new core; the NAND is left as it was for the next run, and keepram= with resetram= carries on from it
 #ifdef ROM_TEST
         if (RomTest::done) {
             printf("the ROM finished at frame %d\n", i);
@@ -963,7 +974,17 @@ int main(int argc, char **argv) {
         }
 #endif
         if (core->restartRequested.load()) {
-            printf("restart requested at frame %d\n", i);
+            // Say whether the console would start the DSi menu with the RAM kept, and save that RAM for a resetram= run
+            bool menu = core->keepResetRam();
+            printf("restart requested at frame %d, %s\n", i, menu ? "to the DSi menu" : "starting over");
+            if (menu && !keepRam.empty()) {
+                FILE *file = fopen(keepRam.c_str(), "wb");
+                if (!file) fatal("couldn't write %s", keepRam.c_str());
+                fwrite(Core::resetRam.data(), 1, Core::resetRam.size(), file);
+                fwrite(&Core::resetBootFlag, 1, 1, file); // After the RAM, the MCU's boot flag
+                fclose(file);
+            }
+            std::vector<uint8_t>().swap(Core::resetRam);
             frames = i + 1;
             break;
         }

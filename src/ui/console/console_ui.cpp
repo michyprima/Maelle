@@ -1020,10 +1020,13 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             fpsLimiterBackup = 0;
         }
 
-        // Restart the emulator if the DSi asked to be reset
+        // Restart the emulator if the DSi asked to be reset, from the DSi menu with the RAM kept if that's what it asked for
         if (core->restartRequested.load()) {
             stopCore();
-            if (createCore()) startCore();
+            core->keepResetRam();
+            bool created = createCore();
+            std::vector<uint8_t>().swap(Core::resetRam);
+            if (created) startCore();
             else fileBrowser();
         }
 

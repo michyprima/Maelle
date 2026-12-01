@@ -150,8 +150,25 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id, int ndsRomFd, int gba
             dsiMode = true;
             if (header[0x234] & BIT(2)) directBoot = true;
         }
+
+        // DSiWare is only installed when booted directly, so the DSi menu after a reset starts without it
+        if (header[0x234] & BIT(2)) {
+            if (resetRam.empty())
+                dsiWareTitle = U8TO64(header, 0x230);
+            else
+                ndsRom = "";
+        }
     }
-    memory.allocRam(dsiMode);
+
+    // A reset that asked for the DSi menu starts there, with the main RAM and MCU boot flag it left, once
+    memory.allocRam(dsiMode || !resetRam.empty());
+    if (!resetRam.empty()) {
+        dsiMode = true;
+        directBoot = false;
+        memcpy(memory.mainRam(), resetRam.data(), std::min<size_t>(resetRam.size(), memory.mainRamSize()));
+        i2c.setBootFlag(resetBootFlag);
+        std::vector<uint8_t>().swap(resetRam);
+    }
     memory.updateDsiTiming();
     updateRun();
 
@@ -450,6 +467,30 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id, int ndsRomFd, int gba
 
     // Let the core run
     running.store(true);
+}
+
+std::vector<uint8_t> Core::resetRam;
+uint8_t Core::resetBootFlag = 0;
+
+bool Core::keepResetRam() {
+    // Check the launcher parameters left in main RAM when the DSi asked to be reset, as GBATEK describes them: "TLNC",
+    // the data's length and CRC16, the caller's and the target's title IDs, then flags with bit 0 set when valid
+    // DSi Sound's way back to the menu leaves a target of 0 and flags 13h; a reset without them, like Brain Age Express
+    // restarting itself after picking a language, starts the same title over as before
+    uint8_t *param = &memory.mainRam()[0x300];
+    if (!dsiMode || gbaMode || memcmp(param, "TLNC", 4) || param[5] < 0x12 || param[5] > 0x18 ||
+        Spi::crc16(0xFFFF, &param[8], param[5]) != U8TO16(param, 6) || !(param[0x18] & BIT(0)))
+        return false;
+
+    // Directly booted DSiWare restarting itself does so directly, since the DSi menu doesn't have it
+    uint64_t target = U8TO64(param, 0x10);
+    if (target && target == dsiWareTitle)
+        return false;
+
+    // Keep main RAM and the MCU's boot flag for the DSi menu to start with, as a reset leaves them
+    resetRam.assign(memory.mainRam(), memory.mainRam() + memory.mainRamSize());
+    resetBootFlag = i2c.bootFlag();
+    return true;
 }
 
 void Core::saveState(FILE *file) {
