@@ -27,9 +27,10 @@ struct Setting {
     std::string name;
     void *value;
     bool isString;
+    bool perGame; // Whether a game can have its own value, kept in its own file
 
-    Setting(std::string name, void *value, bool isString):
-        name(name), value(value), isString(isString) {}
+    Setting(std::string name, void *value, bool isString, bool perGame = false):
+        name(name), value(value), isString(isString), perGame(perGame) {}
 };
 
 class Settings {
@@ -81,7 +82,33 @@ public:
     static bool load(std::string path = ".");
     static bool save();
 
+    // While a game runs, the settings hold its values: the ones in its file over everyone's
+    // Everyone's values for the settings a game can change are kept aside meanwhile, and saved to the main file
+    // Changes made while playing, like swapping screens with a hotkey, go to the game's value if it has one, or
+    // to everyone's otherwise, which is where they all went before games could have their own
+    static void startGame(std::string path); // Load a game's file, which doesn't have to exist yet
+    static void endGame(); // Go back to everyone's values
+    static bool gameRunning() { return !gamePath.empty(); }
+
+    // The settings menu can show and change everyone's values while a game runs, or the game's
+    static void editGame(bool game);
+    static bool editingGame() { return gameRunning() && editing; }
+    static std::vector<std::string> snapshot();
+    static void keepChanges(const std::vector<std::string> &before); // Give the game its own value for each change
+    static bool ownValue(void *value); // Whether the game has its own value for a setting
+    static void dropValue(void *value); // Go back to everyone's value for a setting
+
 private:
     static std::vector<Setting> settings;
+    static std::string gamePath;
+    static bool editing;
+    static std::vector<std::string> everyone; // Everyone's values for the settings a game can change
+    static std::vector<std::string> gameValues;
+    static std::vector<bool> gameHas;
+
+    static std::string get(const Setting &setting);
+    static void set(const Setting &setting, const std::string &value);
+    static void sync();
+    static void apply();
     Settings() {} // Private to prevent instantiation
 };

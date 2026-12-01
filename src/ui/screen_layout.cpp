@@ -35,14 +35,14 @@ bool ScreenLayout::splitDisplays = false;
 void ScreenLayout::addSettings() {
     // Define the layout settings
     std::vector<Setting> layoutSettings = {
-        Setting("screenPosition", &screenPosition, false),
-        Setting("screenRotation", &screenRotation, false),
-        Setting("screenArrangement", &screenArrangement, false),
-        Setting("screenSizing", &screenSizing, false),
-        Setting("screenGap", &screenGap, false),
-        Setting("aspectRatio", &aspectRatio, false),
-        Setting("integerScale", &integerScale, false),
-        Setting("gbaCrop", &gbaCrop, false)
+        Setting("screenPosition", &screenPosition, false, true),
+        Setting("screenRotation", &screenRotation, false, true),
+        Setting("screenArrangement", &screenArrangement, false, true),
+        Setting("screenSizing", &screenSizing, false, true),
+        Setting("screenGap", &screenGap, false, true),
+        Setting("aspectRatio", &aspectRatio, false, true),
+        Setting("integerScale", &integerScale, false, true),
+        Setting("gbaCrop", &gbaCrop, false, true)
     };
 
     // Add the layout settings

@@ -391,50 +391,50 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("showFpsCounter", &showFpsCounter, false),
         Setting("selectLastRom", &selectLastRom, false),
         Setting("menuTheme", &menuTheme, false),
-        Setting("screenFrame", &frameColor, false),
-        Setting("gameLanguage", &gameLanguage, false),
+        Setting("screenFrame", &frameColor, false, true),
+        Setting("gameLanguage", &gameLanguage, false, true),
         Setting("nickname", &nickname, true),
         Setting("syncId", &syncId, true),
-        Setting("micInput", &micInput, false),
-        Setting("stickPointer", &stickPointer, false),
+        Setting("micInput", &micInput, false, true),
+        Setting("stickPointer", &stickPointer, false, true),
         Setting("defaultFolder", &defaultFolder, true),
         Setting("lastRom", &lastRom, true),
-        Setting("keyA", &keyBinds[INPUT_A], false),
-        Setting("keyB", &keyBinds[INPUT_B], false),
-        Setting("keySelect", &keyBinds[INPUT_SELECT], false),
-        Setting("keyStart", &keyBinds[INPUT_START], false),
-        Setting("keyRight", &keyBinds[INPUT_RIGHT], false),
-        Setting("keyLeft", &keyBinds[INPUT_LEFT], false),
-        Setting("keyUp", &keyBinds[INPUT_UP], false),
-        Setting("keyDown", &keyBinds[INPUT_DOWN], false),
-        Setting("keyR", &keyBinds[INPUT_R], false),
-        Setting("keyL", &keyBinds[INPUT_L], false),
-        Setting("keyX", &keyBinds[INPUT_X], false),
-        Setting("keyY", &keyBinds[INPUT_Y], false),
-        Setting("keyMenu", &keyBinds[INPUT_MENU], false),
-        Setting("keyFastHold", &keyBinds[INPUT_FAST_HOLD], false),
-        Setting("keyFastToggle", &keyBinds[INPUT_FAST_TOGG], false),
-        Setting("keyScreenSwap", &keyBinds[INPUT_SCRN_SWAP], false),
-        Setting("keyMicBlow", &keyBinds[INPUT_MIC_BLOW], false),
-        Setting("keyPointerTouch", &keyBinds[INPUT_POINTER_TOUCH], false),
-        Setting("keySunUp", &keyBinds[INPUT_SUN_UP], false),
-        Setting("keySunDown", &keyBinds[INPUT_SUN_DOWN], false),
-        Setting("keyMenuCombo", &keyCombos[INPUT_MENU - INPUT_MENU], false),
-        Setting("keyFastHoldCombo", &keyCombos[INPUT_FAST_HOLD - INPUT_MENU], false),
-        Setting("keyFastToggleCombo", &keyCombos[INPUT_FAST_TOGG - INPUT_MENU], false),
-        Setting("keyScreenSwapCombo", &keyCombos[INPUT_SCRN_SWAP - INPUT_MENU], false),
-        Setting("keyMicBlowCombo", &keyCombos[INPUT_MIC_BLOW - INPUT_MENU], false),
-        Setting("keyPointerTouchCombo", &keyCombos[INPUT_POINTER_TOUCH - INPUT_MENU], false),
-        Setting("keySunUpCombo", &keyCombos[INPUT_SUN_UP - INPUT_MENU], false),
-        Setting("keySunDownCombo", &keyCombos[INPUT_SUN_DOWN - INPUT_MENU], false),
+        Setting("keyA", &keyBinds[INPUT_A], false, true),
+        Setting("keyB", &keyBinds[INPUT_B], false, true),
+        Setting("keySelect", &keyBinds[INPUT_SELECT], false, true),
+        Setting("keyStart", &keyBinds[INPUT_START], false, true),
+        Setting("keyRight", &keyBinds[INPUT_RIGHT], false, true),
+        Setting("keyLeft", &keyBinds[INPUT_LEFT], false, true),
+        Setting("keyUp", &keyBinds[INPUT_UP], false, true),
+        Setting("keyDown", &keyBinds[INPUT_DOWN], false, true),
+        Setting("keyR", &keyBinds[INPUT_R], false, true),
+        Setting("keyL", &keyBinds[INPUT_L], false, true),
+        Setting("keyX", &keyBinds[INPUT_X], false, true),
+        Setting("keyY", &keyBinds[INPUT_Y], false, true),
+        Setting("keyMenu", &keyBinds[INPUT_MENU], false, true),
+        Setting("keyFastHold", &keyBinds[INPUT_FAST_HOLD], false, true),
+        Setting("keyFastToggle", &keyBinds[INPUT_FAST_TOGG], false, true),
+        Setting("keyScreenSwap", &keyBinds[INPUT_SCRN_SWAP], false, true),
+        Setting("keyMicBlow", &keyBinds[INPUT_MIC_BLOW], false, true),
+        Setting("keyPointerTouch", &keyBinds[INPUT_POINTER_TOUCH], false, true),
+        Setting("keySunUp", &keyBinds[INPUT_SUN_UP], false, true),
+        Setting("keySunDown", &keyBinds[INPUT_SUN_DOWN], false, true),
+        Setting("keyMenuCombo", &keyCombos[INPUT_MENU - INPUT_MENU], false, true),
+        Setting("keyFastHoldCombo", &keyCombos[INPUT_FAST_HOLD - INPUT_MENU], false, true),
+        Setting("keyFastToggleCombo", &keyCombos[INPUT_FAST_TOGG - INPUT_MENU], false, true),
+        Setting("keyScreenSwapCombo", &keyCombos[INPUT_SCRN_SWAP - INPUT_MENU], false, true),
+        Setting("keyMicBlowCombo", &keyCombos[INPUT_MIC_BLOW - INPUT_MENU], false, true),
+        Setting("keyPointerTouchCombo", &keyCombos[INPUT_POINTER_TOUCH - INPUT_MENU], false, true),
+        Setting("keySunUpCombo", &keyCombos[INPUT_SUN_UP - INPUT_MENU], false, true),
+        Setting("keySunDownCombo", &keyCombos[INPUT_SUN_DOWN - INPUT_MENU], false, true),
         Setting("keyLayout", &keyLayout, false),
-        Setting("keyGuitarGreen", &keyBinds[INPUT_GUITAR_GREEN], false),
-        Setting("keyGuitarRed", &keyBinds[INPUT_GUITAR_RED], false),
-        Setting("keyGuitarYellow", &keyBinds[INPUT_GUITAR_YELLOW], false),
-        Setting("keyGuitarBlue", &keyBinds[INPUT_GUITAR_BLUE], false)
+        Setting("keyGuitarGreen", &keyBinds[INPUT_GUITAR_GREEN], false, true),
+        Setting("keyGuitarRed", &keyBinds[INPUT_GUITAR_RED], false, true),
+        Setting("keyGuitarYellow", &keyBinds[INPUT_GUITAR_YELLOW], false, true),
+        Setting("keyGuitarBlue", &keyBinds[INPUT_GUITAR_BLUE], false, true)
     };
     for (int i = 0; i < 13; i++)
-        platformSettings.push_back(Setting("keyPiano" + std::to_string(i), &keyBinds[INPUT_PIANO_C + i], false));
+        platformSettings.push_back(Setting("keyPiano" + std::to_string(i), &keyBinds[INPUT_PIANO_C + i], false, true));
 
     // Add the platform settings
     ScreenLayout::addSettings();
@@ -1314,6 +1314,63 @@ static bool isGbRom(std::string name) {
     return ext == ".gb" || ext == ".gbc";
 }
 
+// The running game's name in its settings file, and the settings that only take effect when it starts, as it started
+static std::string gameCode;
+static std::vector<std::pair<int*, const char*>> startSettings;
+static std::vector<int> startValues;
+
+static std::string gameSettingsCode(const std::string &ndsPath, const std::string &gbaPath) {
+    // Name a game by its code from the ROM header: an NDS ROM's if one is loaded, or the GBA ROM's, or a Game Boy
+    // ROM's title, which is all its header has; homebrew without a real code goes by its file name instead
+    std::string path = ndsPath.empty() ? gbaPath : ndsPath;
+    if (path.empty()) return "";
+    uint8_t header[0x150] = {};
+    size_t length = 0;
+    {
+        std::lock_guard<FileLock> guard(fileLock());
+        if (FILE *rom = fopen(path.c_str(), "rb")) {
+            length = fread(header, 1, sizeof(header), rom);
+            fclose(rom);
+        }
+    }
+
+    // Game codes are 4 letters and digits, at 0x0C in an NDS header and 0xAC in a GBA one (GBATEK)
+    std::string system, code;
+    auto read = [&](size_t offset, size_t size, bool title) {
+        for (size_t i = offset; i < offset + size && i < length && header[i]; i++) {
+            char c = header[i];
+            if (!(isalnum((unsigned char)c) || (title && c >= 0x20 && c < 0x7F))) {
+                code.clear();
+                return;
+            }
+            code += c;
+        }
+    };
+    if (!ndsPath.empty()) {
+        system = "NDS";
+        read(0x0C, 4, false);
+    }
+    else if (isGbRom(gbaPath)) {
+        // The title is 16 characters, or 15 on Game Boy Color carts, which use the last byte for their flag (Pan Docs)
+        system = "GB";
+        read(0x134, (header[0x143] & 0x80) ? 15 : 16, true);
+    }
+    else {
+        system = "GBA";
+        read(0xAC, 4, false);
+    }
+    if ((system != "GB" && code.size() != 4) || code.empty()) {
+        size_t start = path.rfind('/') + 1;
+        code = path.substr(start, path.rfind('.') - start);
+    }
+
+    // Keep the name to characters every file system takes
+    for (char &c : code)
+        if (strchr("/\\:*?\"<>|", c) || c < 0x20) c = '_';
+    while (!code.empty() && (code.back() == ' ' || code.back() == '.')) code.pop_back();
+    return system + "-" + code;
+}
+
 int ConsoleUI::setPath(std::string path) {
     // Set the ROM path if the extension matches
     if (path.find(".nds", path.length() - 4) != std::string::npos) { // NDS ROM
@@ -1377,7 +1434,8 @@ int ConsoleUI::setPath(std::string path) {
 
 uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
     int &index, std::string actionX, std::string actionPlus, bool actionOk, std::string actionY, uint32_t hiddenKeys,
-    const std::vector<std::string> *tabs, int *tab) {
+    const std::vector<std::string> *tabs, int *tab, const std::vector<std::string> *choices, int *choice,
+    bool actionYMarked) {
     // Define the action strings
     if (actionY != "") actionY = "\x7F " + actionY + "     ";
     if (actionPlus != "") actionPlus = "\x83 " + actionPlus + "     ";
@@ -1395,6 +1453,16 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
 
     // Lay out the tab names in place of the title, with L and R switching between them
     std::string actionTabs = tabs ? "\x84 Previous     \x85 Next     " : "";
+
+    // A Y action for marked items comes first, before the tab actions, and only shows while a marked item is selected
+    int plusEnd = boundsY, yStart = boundsY, yEnd = boundsX;
+    if (actionYMarked) {
+        plusEnd = boundsX;
+        boundsPlus = boundsX - stringWidth(actionPlus) * 34 / 48;
+        yEnd = boundsPlus - stringWidth(actionTabs) * 34 / 48;
+        yStart = yEnd - stringWidth(actionY) * 34 / 48;
+    }
+    bool showY = false;
     std::vector<int> tabBounds;
     if (tabs) {
         int x = 72;
@@ -1404,6 +1472,25 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
         }
         tabBounds.push_back(x);
     }
+
+    // Lay out a switch between choices in the top right corner, as a pill with a part for each, if there is one,
+    // ending with the + symbol, since the caller takes + as the button that flips it
+    const float switchSize = 28, switchPad = 20, switchTop = 30, switchHeight = 44;
+    const float switchIcon = stringWidth("\x83") * switchSize / 48 + switchPad;
+    std::vector<float> switchBounds;
+    if (choices) {
+        float x = 1250 - switchIcon; // Ending with the line under it
+        for (const std::string &name : *choices)
+            x -= stringWidth(name) * switchSize / 48 + 2 * switchPad;
+        for (const std::string &name : *choices) {
+            switchBounds.push_back(x);
+            x += stringWidth(name) * switchSize / 48 + 2 * switchPad;
+        }
+        switchBounds.push_back(x);
+    }
+
+    // The chosen part is filled with the accent color, with the darker of the background and text colors on it
+    auto luma = [](uint32_t c) { return (c & 0xFF) * 3 + ((c >> 8) & 0xFF) * 6 + ((c >> 16) & 0xFF); };
 
     // Define variables for button input
     uint32_t heldKey = 0;
@@ -1445,6 +1532,20 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
         else {
             drawString(title, SCALE(72), SCALE(30), SCALE(42), palette[1]);
         }
+        if (choices) {
+            float left = switchBounds.front(), right = switchBounds.back() + switchIcon;
+            drawPill(SCALE(left), SCALE(switchTop), SCALE(right - left), SCALE(switchHeight), palette[2]);
+            drawString("\x83", SCALE(switchBounds.back() + switchPad * 0.25f),
+                SCALE(switchTop + switchHeight / 2 - switchSize / 2), SCALE(switchSize), palette[1]);
+            uint32_t onAccent = (luma(palette[0]) < luma(palette[1])) ? palette[0] : palette[1];
+            for (int i = 0; i < (int)choices->size(); i++) {
+                float x = switchBounds[i], w = switchBounds[i + 1] - x;
+                if (i == *choice)
+                    drawPill(SCALE(x + 3), SCALE(switchTop + 3), SCALE(w - 6), SCALE(switchHeight - 6), palette[4]);
+                drawString((*choices)[i], SCALE(x + switchPad), SCALE(switchTop + switchHeight / 2 + switchSize * 25 / 96
+                    - switchSize * 36 / 48), SCALE(switchSize), (i == *choice) ? onAccent : palette[1]);
+            }
+        }
         drawRectangle(SCALE(30), SCALE(88), SCALE(1220), lineHeight, palette[1]);
         drawRectangle(SCALE(30), SCALE(648), SCALE(1220), lineHeight, palette[1]);
         // Dev builds also show when they were built, on a second line
@@ -1455,7 +1556,9 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
         else {
             drawString(MAELLE_VERSION, SCALE(72), SCALE(667), SCALE(34), palette[1]);
         }
-        drawString(actionTabs + actionPlus + actionY + actionX + actionB + actionA, SCALE(1218), SCALE(667), SCALE(34),
+        showY = actionY != "" && (!actionYMarked || (!touchMode && !items.empty() && items[index].marked));
+        drawString(actionYMarked ? ((showY ? actionY : "") + actionTabs + actionPlus + actionX + actionB + actionA) :
+            (actionTabs + actionPlus + actionY + actionX + actionB + actionA), SCALE(1218), SCALE(667), SCALE(34),
             palette[1], true);
 
         // Scan for key input
@@ -1512,7 +1615,7 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
         // Return button presses so they can be handled externally
         if (((pressed & defaultKeys[INPUT_A]) && !touchMode) || (pressed & defaultKeys[INPUT_B]) || (actionX != ""
             && (pressed & defaultKeys[INPUT_X])) || (actionPlus != "" && (pressed & defaultKeys[INPUT_START])) ||
-            (actionY != "" && (pressed & defaultKeys[INPUT_Y])) || (pressed & hiddenKeys)) {
+            (showY && (pressed & defaultKeys[INPUT_Y])) || (pressed & hiddenKeys)) {
             touchMode = false;
             return pressed;
         }
@@ -1571,6 +1674,23 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
             }
         }
         else { // Released
+            // Choose a part of the switch if it was tapped, returning nothing pressed so the caller sees the change
+            if (choices && touchStarted && !touchScroll && touchStart.y < 88) {
+                // The + symbol moves to the next part
+                if (touchStart.x >= switchBounds.back() && touchStart.x < switchBounds.back() + switchIcon) {
+                    *choice = (*choice + 1) % choices->size();
+                    touchStarted = false;
+                    return 0;
+                }
+                for (int i = 0; i < (int)choices->size(); i++) {
+                    if (touchStart.x >= switchBounds[i] && touchStart.x < switchBounds[i + 1]) {
+                        *choice = i;
+                        touchStarted = false;
+                        return 0;
+                    }
+                }
+            }
+
             // Switch to a tab if its name was tapped
             if (tabs && touchStarted && !touchScroll && touchStart.y < 88) {
                 for (int i = 0; i < (int)tabs->size(); i++) {
@@ -1588,9 +1708,9 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
                     return defaultKeys[INPUT_B];
                 else if (touchStart.x >= boundsX && touchStart.x < boundsBX)
                     return defaultKeys[INPUT_X];
-                else if (touchStart.x >= boundsY && touchStart.x < boundsX)
+                else if (showY && touchStart.x >= yStart && touchStart.x < yEnd)
                     return defaultKeys[INPUT_Y];
-                else if (touchStart.x >= boundsPlus && touchStart.x < boundsY)
+                else if (touchStart.x >= boundsPlus && touchStart.x < plusEnd)
                     return defaultKeys[INPUT_START];
             }
             touchStarted = false;
@@ -1667,9 +1787,13 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
                 drawTexture(items[offset].iconTex, 0, 0, items[offset].iconSize,
                     items[offset].iconSize, SCALE(105), SCALE(top + (rowHeight - 64) / 2 + i * rowHeight) + menuTop, SCALE(64), SCALE(64));
 
-            // Draw the current item's setting if it has one
+            // Draw the current item's setting if it has one, with a dot before it if it's marked
             if (items[offset].setting != "")
                 drawString(items[offset].setting, SCALE(1175), SCALE(top + (rowHeight - 32) / 2 + i * rowHeight), SCALE(32), palette[5], true);
+            if (items[offset].marked) {
+                float x = 1175 - stringWidth(items[offset].setting) * 32.0f / 48 - 26;
+                drawPill(SCALE(x), SCALE(top + (rowHeight - 14) / 2 + i * rowHeight), SCALE(14), SCALE(14), palette[4]);
+            }
         }
 
         // Finish drawing
@@ -2075,6 +2199,11 @@ void ConsoleUI::settingsMenu() {
     static int tab = TAB_EMULATION;
     int indices[TAB_COUNT] = {};
 
+    // While a game runs, the settings can be changed for everyone or for just that game, remembering which was last
+    static bool forGame = false;
+    const std::vector<std::string> modes = { "All Games", "This Game" };
+    Settings::editGame(forGame);
+
     while (true) {
         // Create a list of settings and current values, remembering what each one changes
         std::vector<MenuItem> settings;
@@ -2086,6 +2215,7 @@ void ConsoleUI::settingsMenu() {
         };
         auto add = [&](const char *name, int &value, const std::vector<std::string> &choices) {
             settings.push_back(MenuItem(name, choices[value % choices.size()]));
+            settings.back().marked = Settings::editingGame() && Settings::ownValue(&value);
             values.push_back({ &value, (int)choices.size() });
             choiceLists.resize(settings.size() - 1);
             choiceLists.push_back(&choices);
@@ -2179,6 +2309,8 @@ void ConsoleUI::settingsMenu() {
                         keyNames[31 - __builtin_clz(combo)];
                 }
                 settings.push_back(MenuItem(inputNames[inputRows[r]], binding == "" ? "None" : binding));
+                settings.back().marked = Settings::editingGame() && (Settings::ownValue(&keyBinds[inputRows[r]]) ||
+                    (isHotkey(inputRows[r]) && Settings::ownValue(&keyCombos[inputRows[r] - INPUT_MENU])));
                 values.push_back({ nullptr, 0 });
             }
             break;
@@ -2200,12 +2332,37 @@ void ConsoleUI::settingsMenu() {
         int shown = tab;
         int &index = indices[shown];
         index = std::min<int>(index, settings.size() - 1);
-        uint32_t pressed = menu("Settings", settings, index, (shown == TAB_CONTROLS) ? "Clear" : "", "", true, "", 0,
-            &tabs, &tab);
+        // The tabs a game can change have a switch between everyone's settings and the game's in the corner
+        bool switchable = Settings::gameRunning() && shown != TAB_MAELLE;
+        bool gameTab = switchable && forGame;
+        int mode = forGame;
+        uint32_t pressed = menu("Settings", settings, index, (shown == TAB_CONTROLS) ? "Clear" : "", "", true,
+            gameTab ? "Use All Games" : "", switchable ? defaultKeys[INPUT_START] : 0, &tabs, &tab,
+            switchable ? &modes : nullptr, &mode, true);
         int input = (shown == TAB_CONTROLS) ? inputRows[index] : -1;
 
+        // Changes made for this game become its own values, after handling the input
+        std::vector<std::string> before = Settings::snapshot();
+
         // Handle menu input
-        if (pressed & defaultKeys[INPUT_A]) {
+        if (mode != forGame || (switchable && (pressed & defaultKeys[INPUT_START]))) {
+            // Switch between changing everyone's settings and the game's, which shows the other's values
+            forGame = !forGame;
+            Settings::editGame(forGame);
+            continue;
+        }
+        else if ((pressed & defaultKeys[INPUT_Y]) && gameTab) {
+            // Go back to everyone's value for the chosen setting
+            if (values[index].first) {
+                Settings::dropValue(values[index].first);
+            }
+            else if (input >= 0) {
+                Settings::dropValue(&keyBinds[input]);
+                if (isHotkey(input)) Settings::dropValue(&keyCombos[input - INPUT_MENU]);
+            }
+            continue;
+        }
+        else if (pressed & defaultKeys[INPUT_A]) {
             // Change the chosen setting to its next value, or let a tap pick from a list when there are more than two;
             // the menu leaves touch mode on only when a tap chose the item
             int *value = values[index].first;
@@ -2264,9 +2421,22 @@ void ConsoleUI::settingsMenu() {
             palette = &themeColors[menuTheme * 7];
         }
         else if (pressed & defaultKeys[INPUT_B]) {
-            // Close the settings menu
+            // Close the settings menu, with the game's values back in place if everyone's were shown
+            Settings::editGame(true);
             changed = true;
             Settings::save();
+
+            // Say which changes wait for the game to start again
+            if (core) {
+                std::string names;
+                for (size_t i = 0; i < startSettings.size(); i++) {
+                    if (*startSettings[i].first == startValues[i]) continue;
+                    if (!names.empty()) names += ", ";
+                    names += startSettings[i].second;
+                }
+                if (!names.empty())
+                    message("Restart Needed", "These changes take effect the next time the game starts:\n" + names);
+            }
             return;
         }
         else if ((pressed & defaultKeys[INPUT_X]) && input >= 0) {
@@ -2274,6 +2444,7 @@ void ConsoleUI::settingsMenu() {
             keyBinds[input] = 0;
             if (isHotkey(input)) keyCombos[input - INPUT_MENU] = 0;
         }
+        Settings::keepChanges(before);
     }
 }
 
@@ -2868,6 +3039,22 @@ static Language systemLanguage() {
 }
 
 bool ConsoleUI::createCore() {
+    // Load the game's own settings over everyone's, or go back to everyone's when booting without a game
+    gameCode = gameSettingsCode(ndsPath, gbaPath);
+    if (gameCode.empty())
+        Settings::endGame();
+    else
+        Settings::startGame(Settings::basePath + "/configs/" + gameCode + ".ini");
+    changed = true;
+
+    // Remember the settings that only take effect now, to say when changing them waits for a restart
+    startSettings = { { &Settings::dsiMode, "DSi Mode" }, { &Settings::directBoot, "Direct Boot" },
+        { &Settings::jit, "JIT" }, { &Settings::romInRam, "Keep ROM in RAM" }, { &gameLanguage, "Game Language" },
+        { &Settings::slot2Device, "Accessory" }, { &Settings::wifi, "Wi-Fi" } };
+    startValues.clear();
+    for (auto &setting : startSettings)
+        startValues.push_back(*setting.first);
+
     // Choose the language and nickname for games to see
     // If the Mii name can't be read, a firmware dump's own name is kept
     Spi::setLanguage(gameLanguage ? Language(gameLanguage - 1) : systemLanguage());
@@ -2976,8 +3163,9 @@ bool ConsoleUI::createCore() {
             break;
         }
 
-        // Throw out the incomplete core
+        // Throw out the incomplete core, going back to everyone's settings
         core = nullptr;
+        Settings::endGame();
         return false;
     }
 }
@@ -3026,6 +3214,7 @@ void ConsoleUI::closeCore() {
     stopCore();
     delete core;
     core = nullptr;
+    Settings::endGame();
 }
 
 void ConsoleUI::stopNetwork() {

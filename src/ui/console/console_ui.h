@@ -77,6 +77,7 @@ struct MenuItem {
     uint8_t iconSize;
     bool header;
     bool separator = true; // Whether a line is drawn under it
+    bool marked = false; // Whether a dot is drawn before its setting, for a game's own value
     std::vector<std::string> tags; // Pills on a second line under the name, if any
     std::string file; // The file name behind a file browser item, which the name may not be
 
@@ -242,7 +243,8 @@ private:
     static uint32_t menu(std::string title, std::vector<MenuItem> &items,
         int &index, std::string actionX = "", std::string actionPlus = "", bool actionOk = true,
         std::string actionY = "", uint32_t hiddenKeys = 0, const std::vector<std::string> *tabs = nullptr,
-        int *tab = nullptr);
+        int *tab = nullptr, const std::vector<std::string> *choices = nullptr, int *choice = nullptr,
+        bool actionYMarked = false);
     static uint32_t message(std::string title, std::string text, int type = 0);
 
 #ifdef JIT_SELFTEST
