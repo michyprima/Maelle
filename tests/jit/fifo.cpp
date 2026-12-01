@@ -255,7 +255,7 @@ int main(int argc, char **argv) {
     std::vector<uint16_t> ring(c->gpu.dispFifo, c->gpu.dispFifo + 16);
     FILE *f = tmpfile(); c->gpu.saveState(f); rewind(f);
     memset(c->gpu.dispFifo, 0, sizeof(c->gpu.dispFifo)); c->gpu.fifoWrite = 9;
-    c->gpu.loadState(f); fclose(f);
+    c->gpu.loadState(f, SaveStates::stateVersion); fclose(f);
     EQ(memcmp(ring.data(), c->gpu.dispFifo, 32), 0); EQ(c->gpu.fifoWrite, 0);
 
     delete c;

@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
         c->ndma[0].update();
         EQ(c->ndma[0].srcAddrs[ch], SRC + 112 * 4); EQ(c->ndma[0].blockLeft[ch], 400 - 112); EQ(c->ndma[0].totalLeft[ch], 1000 - 112); EQ(irq(0, ch), 0);
         FILE *f = tmpfile(); c->ndma[0].saveState(f); uint32_t tl = c->ndma[0].totalLeft[ch], bl = c->ndma[0].blockLeft[ch]; c->ndma[0].totalLeft[ch] = 7; c->ndma[0].blockLeft[ch] = 7;
-        rewind(f); c->ndma[0].loadState(f); fclose(f); EQ(c->ndma[0].totalLeft[ch], tl); EQ(c->ndma[0].blockLeft[ch], bl);
+        rewind(f); c->ndma[0].loadState(f, SaveStates::stateVersion); fclose(f); EQ(c->ndma[0].totalLeft[ch], tl); EQ(c->ndma[0].blockLeft[ch], bl);
         for (int i = 0; i < 40 && (r(0, R(ch, CNT)) >> 31); i++) frame();
         EQ(r(0, R(ch, CNT)) >> 31, 0); EQ(c->ndma[0].srcAddrs[ch], SRC + 4000); EQ(irq(0, ch), 1); EQ(r(0, R(ch, TCNT)), 1000);
         gxDrain(); EQ(c->gpu3D.gxStat >> 26 & 1, 1);

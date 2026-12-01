@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
     strcpy(tag, "detect state");
     reset(); wh(SD_CARD_OPTION, 0x40EA);
     FILE *f = tmpfile(); c->saveState(f); c->sdMmc.saveState(f); frame(4); w(SD_IRQ_STATUS, ~0x10);
-    rewind(f); c->loadState(f); c->sdMmc.loadState(f); fclose(f);
+    rewind(f); c->loadState(f, SaveStates::stateVersion); c->sdMmc.loadState(f, SaveStates::stateVersion); fclose(f);
     EQ(rh(SD_IRQ_STATUS) & 0x10, 0); EQ(rh(SD_CARD_OPTION), 0x40EA);
     frame(4);
     EQ(rh(SD_IRQ_STATUS) & 0x10, 0x10);
@@ -288,7 +288,7 @@ int main(int argc, char **argv) {
     strcpy(tag, "state");
     boot("sd64m.img");
     cmd(0, 55); cmd(0, 6, 2, true);
-    f = tmpfile(); c->sdMmc.saveState(f); c->sdMmc.busWidth = 0; rewind(f); c->sdMmc.loadState(f); fclose(f);
+    f = tmpfile(); c->sdMmc.saveState(f); c->sdMmc.busWidth = 0; rewind(f); c->sdMmc.loadState(f, SaveStates::stateVersion); fclose(f);
     EQ(c->sdMmc.busWidth, 2);
 
     for (const char *p : { "sd64m.img", "sd1g.img", "sd2g.img", "sd8g.img" }) remove(p);

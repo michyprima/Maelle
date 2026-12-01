@@ -226,7 +226,7 @@ int main(int argc, char **argv) {
     {
         FILE *f = tmpfile(); c->dsiCamera.saveState(f);
         wh9(CAM_MCNT, 0x0000); EQ(camRead(0x78, 0x0000), 0xFFFF);
-        rewind(f); c->dsiCamera.loadState(f); fclose(f);
+        rewind(f); c->dsiCamera.loadState(f, SaveStates::stateVersion); fclose(f);
         EQ(camRead(0x78, 0x0000), 0x2280);
         camWrite(0x78, 0x098C, 0x2703); EQ(camRead(0x78, 0x0990), 256);
         EQ(DsiCamera::streaming.load(), 1);

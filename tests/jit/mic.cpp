@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
     strcpy(tag, "state");
     reset(); wh(SNDEXCNT, 0x8000); align(); wh(MIC_CNT, 0x8002);
     c->globalCycles += 1024 * 10; uint16_t st = rh(MIC_CNT);
-    { FILE *f = tmpfile(); c->dsiMic.saveState(f); reset(); rewind(f); c->dsiMic.loadState(f); fclose(f); }
+    { FILE *f = tmpfile(); c->dsiMic.saveState(f); reset(); rewind(f); c->dsiMic.loadState(f, SaveStates::stateVersion); fclose(f); }
     EQ(rh(MIC_CNT), st); EQ(drain(), 5);
 
     reset();

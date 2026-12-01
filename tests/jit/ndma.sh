@@ -12,7 +12,7 @@ build=${JIT_TEST_GAME_BUILD:-$base-game}
 rev=$(sed -n 's/^rev=//p' "$here/game.sh")
 uni=${JIT_TEST_UNICORN:-$base-unicorn-${rev:0:7}}
 clang++ -std=c++17 -O2 -w $JIT_TEST_CFLAGS -I"$here" -I"$here/shim" -I"$build/src" -I"$build/src/gpu" -I"$build/src/io" \
-    -I"$uni/include" -DNO_FDOPEN -c "$here/ndma.cpp" -o "$build/ndma.o"
+    -I"$uni/include" -DNO_FDOPEN -DFRAME_LOG -DAUDIO_CAPTURE -c "$here/ndma.cpp" -o "$build/ndma.o"
 clang++ "$build/ndma.o" $(ls "$build"/obj/*.o | grep -v '/game\.o$') "$build/slirp.o" -L"$uni/build" -lunicorn \
     -Wl,-rpath,"$uni/build" -o "$build/ndma"
 

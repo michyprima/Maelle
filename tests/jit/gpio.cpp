@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
     wb(GPIO_DIR, 0x80); wb(GPIO_IEDGE, 0x20); wb(GPIO_IE, 0x20); plug(true);
     FILE *f = tmpfile(); c->dsiGpio.saveState(f); c->spi.saveState(f);
     wb(GPIO_DIR, 0); wb(GPIO_IE, 0); tscWrite(0, 0x43, 0); DsiGpio::headphonesIn.store(false); c->dsiGpio.headphones = false;
-    rewind(f); c->dsiGpio.loadState(f); c->spi.loadState(f); fclose(f);
+    rewind(f); c->dsiGpio.loadState(f, SaveStates::stateVersion); c->spi.loadState(f, SaveStates::stateVersion); fclose(f);
     DsiGpio::headphonesIn.store(true);
     EQ(rb(GPIO_DIR), 0x80); EQ(rb(GPIO_IE), 0x20); EQ(rb(GPIO_DATA) & 0x20, 0x20); EQ(tscRead(0, 0x43), 0xBF);
 
