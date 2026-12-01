@@ -395,6 +395,7 @@ Core::Core(std::string ndsRom, std::string gbaRom, int id, int ndsRomFd, int gba
         // Load an NDS ROM
         if (!cartridgeNds.setRom(ndsRom, ndsRomFd, ndsSaveFd, ndsStateFd, ndsCheatFd))
             throw ERROR_ROM;
+        updateRun(); // The ROM can set the ARM9's speed, see CartridgeNds::loadRom
 
         // Load cheats if any exist
         actionReplay.loadCheats();

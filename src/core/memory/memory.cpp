@@ -3144,8 +3144,8 @@ void Memory::writeScfgExt7(uint32_t mask, uint32_t value) {
 }
 
 bool Memory::fastArm9() {
-    // Check if the ARM9 runs at the DSi's 133MHz, twice as fast as on a DS
-    return core->dsiMode && (scfgClk & BIT(0));
+    // Check if the ARM9 runs at the DSi's 133MHz, twice as fast as on a DS, or counts its cycles that way for a DS title
+    return (core->dsiMode && (scfgClk & BIT(0))) || fullSpeedArm9;
 }
 
 void Memory::writeScfgClk(uint16_t mask, uint16_t value) {

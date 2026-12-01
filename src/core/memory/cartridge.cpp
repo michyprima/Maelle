@@ -801,6 +801,13 @@ bool CartridgeNds::loadRom() {
     // speed for every game costs others frame rate, so it's only for that one
     core->interpreter[0].fullSpeedItcm = (romCode == 0x4A4D5A42); // BZMJ
 
+    // Instructions alone run twice as fast on a real ARM9 as they're counted (a SUBS/BNE loop takes 2 ticks a turn at the
+    // DS's 67MHz, measured at 1 on a DSi at 133MHz, against 4 counted), so code with few loads and stores runs slower here
+    // than on a DS; Metal Slug 7's busy scenes then fell to 12-18 updates a second where they hold close to 30 counted
+    // like DSi software. Doing that for every game costs others frame rate and moves their timing, so it's per title
+    core->memory.fullSpeedArm9 = ((romCode & 0xFFFFFF) == 0x374D59); // YM7, any region
+    core->memory.updateDsiTiming();
+
     // ROM dumps don't provide a chip ID, so make one up from the ROM's size like melonDS, marking DSi titles with a
     // region; the DSi menu doesn't show a card whose ID doesn't fit it
     uint32_t size = std::max(romMask + 1, 0x100000U);
