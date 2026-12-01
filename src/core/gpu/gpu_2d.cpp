@@ -279,6 +279,7 @@ void Gpu2D::drawScanline(int line) {
 }
 
 void Gpu2D::drawScanline(int line, uint32_t capCnt) {
+    if (line == 0) frameShiftSet = false;
     // Build the layers unless nothing would see them, when the display shows something else and engine A's
     // display capture doesn't take them
     if (((dispCnt >> 16) & 0x3) == 1 || (engine == 0 && !(capCnt & BIT(24)) && ((capCnt >> 29) & 0x3) != 1))
@@ -302,6 +303,13 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
             for (int i = 0; i < 256; i += 8)
                 claimBlock(&dst[i]);
         memcpy(dst, layers[0], 256 * sizeof(uint32_t));
+
+        // High-res 3D replaces 3D pixels with the high-res frame moved by the frame's 3D scroll, which is wrong for a
+        // line scrolled differently, so its 3D pixels are shown as plain ones at the DS's resolution instead
+        if (nativeLine3D) {
+            for (int i = 0; i < 256; i++)
+                if (dst[i] & BIT(26)) dst[i] &= 0x3FFFF;
+        }
         break;
     }
 
@@ -354,6 +362,7 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
 
 void Gpu2D::drawLayers(int line) {
     EP_START_EMU(clear);
+    nativeLine3D = false;
     // Clear layers with the backdrop (first palette index)
     uint32_t backdrop = U8TO16(palette, 0) & ~BIT(15);
     // The second layer is only needed if blending can read it
@@ -651,7 +660,32 @@ template <bool gbaMode> void Gpu2D::drawText(int bg, int line) {
         // In high-res 3D mode, the line can skip every other pixel
         int shift;
         uint32_t *pixels = core->gpu3DRenderer.getNativeLine(line, shift);
-        drawBgLine<true>(bg, pixels, 256, shift);
+
+        // The high-res frame is moved by the first scroll the frame's 3D lines have, as a signed offset; that's all
+        // pixels can come from, since the rest of the 9-bit range is outside the 3D layer
+        int scroll = bgHOfs[0] & 0x1FF;
+        int offset = (scroll >= 256) ? (scroll - 512) : scroll;
+        if (!frameShiftSet) {
+            frameShift3D = offset;
+            frameShiftSet = true;
+        }
+        else if (offset != frameShift3D) {
+            nativeLine3D = true;
+        }
+        if (!scroll) {
+            drawBgLine<true>(bg, pixels, 256, shift);
+            return;
+        }
+
+        // BG0HOFS scrolls the 3D layer, which is 256 pixels wide with nothing around it, so pixels scrolled in from
+        // outside it are transparent (GBATEK; melonDS draws it the same way). Mario Kart DS slides its character
+        // select karts in and out with it
+        uint32_t scrolled[256];
+        for (int x = 0; x < 256; x++) {
+            int src = (x + scroll) & 0x1FF;
+            scrolled[x] = (src < 256) ? pixels[src << shift] : 0;
+        }
+        drawBgLine<true>(bg, scrolled, 256, 0);
         return;
     }
 

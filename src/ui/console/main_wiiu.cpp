@@ -620,9 +620,9 @@ static bool initCompose() {
     return true;
 }
 
-void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, bool hiResTop, bool packed, bool high) {
+void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, bool hiResTop, int hiResShift, bool packed, bool high) {
     // Build both screens into the next targets, at twice the size if high, putting the high-res 3D over the screen it's
-    // on, then set the TV's state up again for drawing; packed screens are the core's frames as they are, which the
+    // on, read moved across by a scrolled 3D layer's shift, then set the TV's state up again for drawing; packed screens are the core's frames as they are, which the
     // shader converts
     WHBGfxShaderGroup &shaders = packed ? packedGroup : screenGroup;
     int width = high ? 512 : 256, height = high ? 384 : 192;
@@ -647,7 +647,10 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, bool hiResT
         GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
         GX2SetPixelTexture((GX2Texture*)(i ? bottom : top), shaders.pixelShader->samplerVars[0].location);
         GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[0].location);
-        GX2Texture *screenHiRes = (GX2Texture*)((hiResTop == !i && hiRes) ? hiRes : blankHiRes);
+        bool hasHiRes = (hiResTop == !i && hiRes);
+        GX2Texture *screenHiRes = (GX2Texture*)(hasHiRes ? hiRes : blankHiRes);
+        float offset[] = { hasHiRes ? hiResShift / 256.0f : 0.0f, 0, 0, 0 };
+        GX2SetPixelUniformReg(0, 4, offset);
         GX2SetPixelTexture(screenHiRes, shaders.pixelShader->samplerVars[1].location);
         GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[1].location);
         GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
@@ -819,6 +822,10 @@ static void shaderTest() {
         GX2SetFetchShader(&shaders.fetchShader);
         GX2SetVertexShader(shaders.vertexShader);
         GX2SetPixelShader(shaders.pixelShader);
+        if (pass < 3) {
+            float offset[] = { 0, 0, 0, 0 }; // High-res 3D read where it is, as for a 3D layer that isn't scrolled
+            GX2SetPixelUniformReg(0, 4, offset);
+        }
         GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
         GX2SetAttribBuffer(1, sizeof(composeCoords), 2 * sizeof(float), composeCoords);
         GX2SetAttribBuffer(2, sizeof(composeColors), 4 * sizeof(float), composeColors);

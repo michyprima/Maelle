@@ -218,7 +218,7 @@ uint16_t Gpu::rgb6ToRgb5(uint32_t color) {
     return BIT(15) | (b << 10) | (g << 5) | r;
 }
 
-bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, bool *top3D, uint32_t **packed) {
+bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, bool *top3D, uint32_t **packed, int *shift3D) {
     // Check if a new frame is ready
     if (!ready.load())
         return false;
@@ -315,20 +315,22 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, bool *top3D,
             if (buffers.hiRes3D) {
                 // Draw the screens upscaled, replacing any 3D pixels with high-res output
                 // Both screens use the same high-res lines, since 3D can be on either of them
+                // A scrolled 3D layer reads the high-res frame moved; its 3D pixels all come from within it
                 for (int y = 0; y < 192 * 2; y++) {
                     const uint32_t *line = &buffers.framebuffer[y * 256];
                     const uint32_t *hiRes = &buffers.hiRes3D[(y % 192) * 256 * 4];
                     uint32_t *out0 = &out[y * 256 * 4], *out1 = out0 + 256 * 2;
                     for (int x = 0; x < 256; x++) {
                         uint32_t value = line[x];
-                        if (value & BIT(26)) { // 3D
-                            uint32_t value2 = hiRes[x * 2 + 0];
+                        int src = x + buffers.shift3D;
+                        if ((value & BIT(26)) && src >= 0 && src < 256) { // 3D
+                            uint32_t value2 = hiRes[src * 2 + 0];
                             out0[x * 2 + 0] = rgb6ToRgb8((value2 & 0xFC0000) ? value2 : value);
-                            value2 = hiRes[x * 2 + 1];
+                            value2 = hiRes[src * 2 + 1];
                             out0[x * 2 + 1] = rgb6ToRgb8((value2 & 0xFC0000) ? value2 : value);
-                            value2 = hiRes[x * 2 + 512];
+                            value2 = hiRes[src * 2 + 512];
                             out1[x * 2 + 0] = rgb6ToRgb8((value2 & 0xFC0000) ? value2 : value);
-                            value2 = hiRes[x * 2 + 513];
+                            value2 = hiRes[src * 2 + 513];
                             out1[x * 2 + 1] = rgb6ToRgb8((value2 & 0xFC0000) ? value2 : value);
                         }
                         else {
@@ -371,6 +373,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, bool *top3D,
     if (hiRes3D) {
         *hiRes3D = buffers.hiRes3D;
         if (top3D) *top3D = buffers.top3D;
+        if (shift3D) *shift3D = buffers.shift3D;
     }
     else {
         freeFramebuffer(buffers.hiRes3D);
@@ -708,6 +711,9 @@ void Gpu::scanline355() {
                     else
                         memset(buffers.hiRes3D, 0, 256 * 192 * 4 * sizeof(uint32_t));
                 }
+                // BG0HOFS scrolls the 3D layer, so the high-res frame is read moved by the scroll the 2D engine drew it
+                // with, as DS pixels; copying it moved here instead cost the console ~7.8 ms a frame
+                buffers.shift3D = (fastFrame ? drawers[0] : &core->gpu2D[0])->get3DShift();
                 HB_ADD_US(HB_EMU_HIRES_US, hbHiRes);
                 EP_ADD(EP_HIRES, hiRes);
                 buffers.top3D = (powCnt1 & BIT(15));

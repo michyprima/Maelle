@@ -53,7 +53,7 @@ public:
     void loadState(FILE *file, uint32_t version);
 
     bool getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D = nullptr, bool *top3D = nullptr,
-        uint32_t **packed = nullptr);
+        uint32_t **packed = nullptr, int *shift3D = nullptr);
     uint32_t frameNumber = 0; // Frames finished, counting ones that weren't queued, to number frames
     uint32_t lastFrameId = 0; // The number of the frame getFrame last gave
     bool frontendGhosting = false; // Whether the caller averages frames itself for ghosting, so getFrame doesn't
@@ -87,6 +87,7 @@ private:
         uint32_t *framebuffer = nullptr;
         uint32_t *hiRes3D = nullptr;
         bool top3D = false;
+        int shift3D = 0; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
         uint32_t id = 0; // The frame's number
     };
 
