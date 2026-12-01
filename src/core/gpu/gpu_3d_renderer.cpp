@@ -63,6 +63,14 @@ void Gpu3DRenderer::finishHardwareFrame() {
     while (hardwareCopyState.load() == 1) spin.pause();
 }
 
+void Gpu3DRenderer::finishSoftwareFrame() {
+    // Wait for the threads to finish every scanline of the frame, which a DS has drawn by V-count 144
+    if (hardwareFrame || !activeThreads) return;
+    SpinWait spin;
+    for (int i = 0; i < (192 << resShift); i++)
+        while (ready[i].load() < 3) spin.pause();
+}
+
 Gpu3DRenderer::~Gpu3DRenderer() {
     // Let a hardware frame finish, since it writes to this renderer
     finishHardwareFrame();

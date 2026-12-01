@@ -64,6 +64,7 @@ public:
 
     void drawScanline(int line);
     void finishHardwareFrame();
+    void finishSoftwareFrame();
     uint32_t *getLine(int line);
     uint32_t *getNativeLine(int line, int &shift);
     bool hasFrame() { return (hardwareFrame && hardwareBuffer) || framebuffer; }

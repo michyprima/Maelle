@@ -843,6 +843,15 @@ void Memory::updateVram(bool all) {
         }
     }
 
+    // A DS has drawn the 3D frame by V-count 144, so games can change texture mappings from then until the next one
+    // starts at 215; 3D threads still drawing then finish first, with the textures the frame was drawn with
+    // Bowser's Inside Story maps its texture banks away at 168-170, which left the threads reading missing textures
+    if (!all && (memcmp(tex3D, next.tex3D, sizeof(tex3D)) || memcmp(pal3D, next.pal3D, sizeof(pal3D)))) {
+        uint16_t vCount = core->gpu.readVCount();
+        if (vCount >= 144 && vCount < 215)
+            core->gpu3DRenderer.finishSoftwareFrame();
+    }
+
     // Change the entries that differ, pointers before counts, so a reader sees a bank's old or new mappings
     auto commit = [](VramMapping *slots, const VramMapping *from, int count) {
         for (int i = 0; i < count; i++) {
