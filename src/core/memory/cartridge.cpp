@@ -1022,8 +1022,29 @@ void CartridgeNds::directBoot() {
         core->memory.setScfgExt(0x03000000, 0x12A03000);
         core->spi.setTscDsMode();
     }
-    if (core->dsiMode)
+    if (core->dsiMode) {
         core->memory.prepareTitle(dsi);
+
+        // Set the console region and its supported languages, which the system copies from the NAND's hardware info
+        // (GBATEK: 2FFFD70h, 0=JPN, 1=USA, 2=EUR, 3=AUS, 4=CHN, 5=KOR; 2FFFD68h, 3Eh for Europe). Use the title's own
+        // region from the last letter of its game code instead (GBATEK's letter list), like nds-bootstrap's option to,
+        // since some titles choose their language by it, like X-Scape (USA), which is in Japanese with the region at JPN
+        // or EUR. The language masks for the other regions are nds-bootstrap's
+        static const uint8_t languages[] = { 0x01, 0x26, 0x3E, 0x02, 0x40, 0x80 };
+        uint8_t region;
+        switch (rom[0xF]) {
+            case 'J': region = 0; break;
+            case 'E': case 'L': case 'O': case 'T': region = 1; break; // USA, USA #2, international, USA+AUS
+            case 'U': region = 3; break;
+            case 'C': region = 4; break;
+            case 'K': region = 5; break;
+            case 'P': case 'V': case 'D': case 'F': case 'I': case 'S': case 'H': case 'M': case 'N': case 'Q':
+            case 'R': case 'W': case 'X': case 'Y': case 'Z': region = 2; break; // Europe, EUR+AUS, its languages
+            default: region = 1; break; // Asian, homebrew and unknown codes
+        }
+        core->memory.write<uint32_t>(0, 0x2FFFD68, languages[region]);
+        core->memory.write<uint8_t>(0, 0x2FFFD70, region);
+    }
 
     // Copy the NDS ROM header into memory, which DSi games read too, like for where their files are
     for (uint32_t i = 0; i < 0x170; i += 4)
