@@ -164,6 +164,9 @@ private:
     GX2ColorBuffer attribCompact; // The attributes in 16 bits each, which is faster when edge marking doesn't need more
     GX2Texture attribCompactTexture;
     GX2Texture colorTexture; // The colors again, for the anti-aliasing pass to read
+    // The same textures covering only the top-left quarter that native frames use, so passes reading neighbors past the
+    // frame's right and bottom edges get its last pixels, like high-res frames get theirs, not what's left beyond them
+    GX2Texture attribTextureNative, attribCompactTextureNative, colorTextureNative;
     GX2ColorBuffer packedBuffer; // The finished frame as the 2D engine's 3D pixels, so the CPU only copies it
     GX2Texture packedTexture; // The packed frame again, for copying high-res frames down
     GX2ColorBuffer nativeBuffer; // High-res frames' packed pixels that the CPU reads, at the DS's resolution
@@ -339,6 +342,14 @@ bool Gpu3DWiiU::init() {
     colorTexture.viewNumSlices = 1;
     colorTexture.compMap = 0x00010203;
     GX2InitTextureRegs(&colorTexture);
+    GX2Texture *fullViews[] = { &attribTexture, &attribCompactTexture, &colorTexture };
+    GX2Texture *nativeViews[] = { &attribTextureNative, &attribCompactTextureNative, &colorTextureNative };
+    for (int i = 0; i < 3; i++) {
+        *nativeViews[i] = *fullViews[i];
+        nativeViews[i]->surface.width = 256;
+        nativeViews[i]->surface.height = 192;
+        GX2InitTextureRegs(nativeViews[i]);
+    }
     memset(&packedBuffer, 0, sizeof(packedBuffer));
     packedBuffer.surface = colorBuffer.surface;
     packedBuffer.surface.use = (GX2SurfaceUse)(GX2_SURFACE_USE_COLOR_BUFFER | GX2_SURFACE_USE_TEXTURE);
@@ -819,7 +830,9 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     // shaders that write them get the encoding, and the ones that read them get how to undo it
     bool compact = writeAttribs && !gpuEdges && !msaa;
     GX2ColorBuffer &attribTarget1 = compact ? attribCompact : attribBuffer;
-    GX2Texture &attribRead = compact ? attribCompactTexture : attribTexture;
+    GX2Texture &attribFull = shift ? attribTexture : attribTextureNative;
+    GX2Texture &colorRead = shift ? colorTexture : colorTextureNative;
+    GX2Texture &attribRead = compact ? (shift ? attribCompactTexture : attribCompactTextureNative) : attribFull;
     float attribEncode[8] = { 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     if (compact) {
         attribEncode[0] = 1.0f / 256;
@@ -930,14 +943,13 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 
     // Add a quad covering the screen after the room for polygons, for edge marking, fog, anti-aliasing, and clearing
     // shadow marks; it passes the coordinates of each pixel and its left and right, then down and up neighbors in the
-    // attributes texture
+    // textures of the frame's size
     static const float corners[6][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
     for (int i = 0; i < 6; i++) {
         float u = corners[i][0], v = corners[i][1];
         GpuVertex &out = vertices[QUAD + i];
-        float tu = u * width / 512, tv = v * height / 384;
-        out = { { u * 2 - 1, 1 - v * 2, 0, 1 }, { tu, tv }, { tu + 1.0f / 512, tv, tu - 1.0f / 512, tv },
-            { tu, tv + 1.0f / 384, tu, tv - 1.0f / 384 }, {}, {} };
+        out = { { u * 2 - 1, 1 - v * 2, 0, 1 }, { u, v }, { u + 1.0f / width, v, u - 1.0f / width, v },
+            { u, v + 1.0f / height, u, v - 1.0f / height }, {}, {} };
     }
 
     uint32_t count = 0; // Vertices built
@@ -986,9 +998,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 #ifdef FRAME_CAPTURE
             FrameCapture::render(renderer->captureId).clearImageOffset = offset | 0x10000;
 #endif
-            float scale = 1 << shift;
             // Pixel centers are half a pixel past whole numbers, so rounding them down is safe from small errors
-            float params[] = { 512 / scale, 384 / scale, 0, 0, float(offset & 0xFF) + 0.5f,
+            float params[] = { 256, 192, 0, 0, float(offset & 0xFF) + 0.5f,
                 float(offset >> 8) + 0.5f, float(clearAttrib & 0x3F) * 4, wBuffer ? 1.0f : 0.0f };
             GX2SetPixelUniformReg(0, 8, params);
             float depthScale[] = { 1.0f / 0x1000000, minW, 0, 0 };
@@ -1863,7 +1874,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetPixelShader(group.pixelShader);
             GX2SetPixelTexture(&attribRead, 0);
             GX2SetPixelSampler(&samplers[0], 0);
-            GX2SetPixelTexture(&colorTexture, 1);
+            GX2SetPixelTexture(&colorRead, 1);
             GX2SetPixelSampler(&samplers[0], 1);
             // How much farther than both neighbors up and down makes a pixel a gap: W by a ratio, which adds to its log,
             // and Z by an amount
@@ -1891,7 +1902,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetFetchShader(&group.fetchShader);
             GX2SetVertexShader(group.vertexShader);
             GX2SetPixelShader(group.pixelShader);
-            GX2SetPixelTexture(&attribTexture, 0);
+            GX2SetPixelTexture(&attribFull, 0);
             GX2SetPixelSampler(&samplers[0], 0);
             GX2SetPixelTexture(&edgeTexture, 1);
             GX2SetPixelSampler(&samplers[0], 1);
@@ -2002,7 +2013,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetPixelShader(group.pixelShader);
             GX2SetPixelTexture(&attribRead, 0);
             GX2SetPixelSampler(&samplers[0], 0);
-            GX2SetPixelTexture(&colorTexture, 1);
+            GX2SetPixelTexture(&colorRead, 1);
             GX2SetPixelSampler(&samplers[0], 1);
             // Encoded depths compare the same way with the margin encoded too, which adds to the log of W
             float margin[] = { wBuffer ? (1.0f + 1.0f / 256) : 1.0f, wBuffer ? 0.0f : 0x200, 0, 0, compact ? 256.0f : 1.0f, 0, 0, 0 };
@@ -2031,7 +2042,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetFetchShader(&group.fetchShader);
             GX2SetVertexShader(group.vertexShader);
             GX2SetPixelShader(group.pixelShader);
-            GX2SetPixelTexture(&colorTexture, 0);
+            GX2SetPixelTexture(&colorRead, 0);
             GX2SetPixelSampler(&samplers[0], 0);
             GX2SetDepthStencilControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS, FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS,
                 GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS,
