@@ -1389,7 +1389,7 @@ int ConsoleUI::setPath(std::string path) {
     if (path.find(".nds", path.length() - 4) != std::string::npos) { // NDS ROM
         // If a GBA path is set, allow clearing it
         if (gbaPath != "") {
-            if (!message("Loading NDS ROM", "Load the previous GBA ROM alongside this ROM?", 1))
+            if (!message("Loading NDS ROM", "Load the previous GBA ROM alongside this ROM?", 1, "Yes", "No"))
                 gbaPath = "";
         }
 
@@ -1425,7 +1425,7 @@ int ConsoleUI::setPath(std::string path) {
             ndsPath = "";
         }
         else if (ndsPath != "") {
-            if (!message("Loading GBA ROM", "Load the previous NDS ROM alongside this ROM?", 1))
+            if (!message("Loading GBA ROM", "Load the previous NDS ROM alongside this ROM?", 1, "Yes", "No"))
                 ndsPath = "";
         }
 
@@ -1814,10 +1814,10 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
     }
 }
 
-uint32_t ConsoleUI::message(std::string title, std::string text, int type) {
+uint32_t ConsoleUI::message(std::string title, std::string text, int type, std::string labelA, std::string labelB) {
     // Define the action strings
-    std::string actionB = "\x81 Back     ";
-    std::string actionA = "\x80 OK";
+    std::string actionB = "\x81 " + labelB + "     ";
+    std::string actionA = "\x80 " + labelA;
 
     // Calculate touch bounds for the action buttons
     int boundsA = 1218 + (2.5f * stringWidth(" ")) * 34 / 48;

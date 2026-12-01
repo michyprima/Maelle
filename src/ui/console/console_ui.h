@@ -247,7 +247,8 @@ private:
         std::string actionY = "", uint32_t hiddenKeys = 0, const std::vector<std::string> *tabs = nullptr,
         int *tab = nullptr, const std::vector<std::string> *choices = nullptr, int *choice = nullptr,
         bool actionYMarked = false);
-    static uint32_t message(std::string title, std::string text, int type = 0);
+    static uint32_t message(std::string title, std::string text, int type = 0,
+        std::string labelA = "OK", std::string labelB = "Back");
 
 #ifdef JIT_SELFTEST
     static void jitSelfTest();
