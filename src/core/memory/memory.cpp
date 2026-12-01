@@ -581,17 +581,13 @@ void Memory::updateVram(bool all) {
     memcpy(beforeTex, tex3D, sizeof(tex3D));
     memcpy(beforePal, pal3D, sizeof(pal3D));
 
-    // Clear the previous VRAM mappings
-    memset(engABg, 0, sizeof(engABg));
-    memset(engBBg, 0, sizeof(engBBg));
-    memset(engAObj, 0, sizeof(engAObj));
-    memset(engBObj, 0, sizeof(engBObj));
-    memset(lcdc, 0, sizeof(lcdc));
-    memset(vram7, 0, sizeof(vram7));
-    memset(engAExtPal, 0, sizeof(engAExtPal));
-    memset(engBExtPal, 0, sizeof(engBExtPal));
-    memset(tex3D, 0, sizeof(tex3D));
-    memset(pal3D, 0, sizeof(pal3D));
+    // Build the new mappings in a copy, and change only the entries that differ once it's done; the 2D and 3D threads
+    // read them while the emulator remaps, so clearing them all first made banks a game didn't touch read as unmapped
+    // meanwhile, which drew black lines (Bowser's Inside Story remaps its texture banks during the frame)
+    struct {
+        VramMapping engABg[32], engBBg[8], engAObj[16], engBObj[8], lcdc[64], vram7[2];
+        uint8_t *engAExtPal[5], *engBExtPal[5], *tex3D[4], *pal3D[6];
+    } next = {};
     vramStat = 0;
 
     // Remap VRAM block A
@@ -600,21 +596,21 @@ void Memory::updateVram(bool all) {
         switch (vramCnt[0] & 0x7) { // MST
         case 0: // LCDC
             for (int i = 0; i < 8; i++)
-                lcdc[i].add(&vramA[i << 14]);
+                next.lcdc[i].add(&vramA[i << 14]);
             break;
 
         case 1: // Engine A BG
             for (int i = 0; i < 8; i++)
-                engABg[(ofs << 3) + i].add(&vramA[i << 14]);
+                next.engABg[(ofs << 3) + i].add(&vramA[i << 14]);
             break;
 
         case 2: // Engine A OBJ
             for (int i = 0; i < 8; i++)
-                engAObj[(ofs << 3) + i].add(&vramA[i << 14]);
+                next.engAObj[(ofs << 3) + i].add(&vramA[i << 14]);
             break;
 
         case 3: // 3D texture
-            tex3D[ofs] = &vramA[0];
+            next.tex3D[ofs] = &vramA[0];
             break;
         }
     }
@@ -625,21 +621,21 @@ void Memory::updateVram(bool all) {
         switch (vramCnt[1] & 0x7) { // MST
         case 0: // LCDC
             for (int i = 0; i < 8; i++)
-                lcdc[8 + i].add(&vramB[i << 14]);
+                next.lcdc[8 + i].add(&vramB[i << 14]);
             break;
 
         case 1: // Engine A BG
             for (int i = 0; i < 8; i++)
-                engABg[(ofs << 3) + i].add(&vramB[i << 14]);
+                next.engABg[(ofs << 3) + i].add(&vramB[i << 14]);
             break;
 
         case 2: // Engine A OBJ
             for (int i = 0; i < 8; i++)
-                engAObj[(ofs << 3) + i].add(&vramB[i << 14]);
+                next.engAObj[(ofs << 3) + i].add(&vramB[i << 14]);
             break;
 
         case 3: // 3D texture
-            tex3D[ofs] = &vramB[0];
+            next.tex3D[ofs] = &vramB[0];
             break;
         }
     }
@@ -650,26 +646,26 @@ void Memory::updateVram(bool all) {
         switch (vramCnt[2] & 0x7) { // MST
         case 0: // LCDC
             for (int i = 0; i < 8; i++)
-                lcdc[16 + i].add(&vramC[i << 14]);
+                next.lcdc[16 + i].add(&vramC[i << 14]);
             break;
 
         case 1: // Engine A BG
             for (int i = 0; i < 8; i++)
-                engABg[(ofs << 3) + i].add(&vramC[i << 14]);
+                next.engABg[(ofs << 3) + i].add(&vramC[i << 14]);
             break;
 
         case 2: // ARM7
-            vram7[ofs & BIT(0)].add(&vramC[0]);
+            next.vram7[ofs & BIT(0)].add(&vramC[0]);
             vramStat |= BIT(0);
             break;
 
         case 3: // 3D texture
-            tex3D[ofs] = &vramC[0];
+            next.tex3D[ofs] = &vramC[0];
             break;
 
         case 4: // Engine B BG
             for (int i = 0; i < 8; i++)
-                engBBg[i].add(&vramC[i << 14]);
+                next.engBBg[i].add(&vramC[i << 14]);
             break;
         }
     }
@@ -680,26 +676,26 @@ void Memory::updateVram(bool all) {
         switch (vramCnt[3] & 0x7) { // MST
         case 0: // LCDC
             for (int i = 0; i < 8; i++)
-                lcdc[24 + i].add(&vramD[i << 14]);
+                next.lcdc[24 + i].add(&vramD[i << 14]);
             break;
 
         case 1: // Engine A BG
             for (int i = 0; i < 8; i++)
-                engABg[(ofs << 3) + i].add(&vramD[i << 14]);
+                next.engABg[(ofs << 3) + i].add(&vramD[i << 14]);
             break;
 
         case 2: // ARM7
-            vram7[ofs & BIT(0)].add(&vramD[0]);
+            next.vram7[ofs & BIT(0)].add(&vramD[0]);
             vramStat |= BIT(1);
             break;
 
         case 3: // 3D texture
-            tex3D[ofs] = &vramD[0];
+            next.tex3D[ofs] = &vramD[0];
             break;
 
         case 4: // Engine B OBJ
             for (int i = 0; i < 8; i++)
-                engBObj[i].add(&vramD[i << 14]);
+                next.engBObj[i].add(&vramD[i << 14]);
             break;
         }
     }
@@ -709,27 +705,27 @@ void Memory::updateVram(bool all) {
         switch (vramCnt[4] & 0x7) { // MST
         case 0: // LCDC
             for (int i = 0; i < 4; i++)
-                lcdc[32 + i].add(&vramE[i << 14]);
+                next.lcdc[32 + i].add(&vramE[i << 14]);
             break;
 
         case 1: // Engine A BG
             for (int i = 0; i < 4; i++)
-                engABg[i].add(&vramE[i << 14]);
+                next.engABg[i].add(&vramE[i << 14]);
             break;
 
         case 2: // Engine A OBJ
             for (int i = 0; i < 4; i++)
-                engAObj[i].add(&vramE[i << 14]);
+                next.engAObj[i].add(&vramE[i << 14]);
             break;
 
         case 3: // 3D palette
             for (int i = 0; i < 4; i++)
-                pal3D[i] = &vramE[i << 14];
+                next.pal3D[i] = &vramE[i << 14];
             break;
 
         case 4: // Engine A BG ext pal
             for (int i = 0; i < 4; i++)
-                engAExtPal[i] = &vramE[i << 13];
+                next.engAExtPal[i] = &vramE[i << 13];
             break;
         }
     }
@@ -739,30 +735,30 @@ void Memory::updateVram(bool all) {
         uint8_t ofs = (vramCnt[5] >> 3) & 0x3;
         switch (vramCnt[5] & 0x7) { // MST
         case 0: // LCDC
-            lcdc[36].add(&vramF[0]);
+            next.lcdc[36].add(&vramF[0]);
             break;
 
         case 1: // Engine A BG
             for (int i = 0; i < 2; i++)
-                engABg[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramF[0]);
+                next.engABg[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramF[0]);
             break;
 
         case 2: // Engine A OBJ
             for (int i = 0; i < 2; i++)
-                engAObj[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramF[0]);
+                next.engAObj[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramF[0]);
             break;
 
         case 3: // 3D palette
-            pal3D[((ofs & 2) << 1) + (ofs & 1)] = &vramF[0];
+            next.pal3D[((ofs & 2) << 1) + (ofs & 1)] = &vramF[0];
             break;
 
         case 4: // Engine A BG ext pal
             for (int i = 0; i < 2; i++)
-                engAExtPal[((ofs & 1) << 1) + i] = &vramF[i << 13];
+                next.engAExtPal[((ofs & 1) << 1) + i] = &vramF[i << 13];
             break;
 
         case 5: // Engine A OBJ ext pal
-            engAExtPal[4] = &vramF[0];
+            next.engAExtPal[4] = &vramF[0];
             break;
         }
     }
@@ -772,30 +768,30 @@ void Memory::updateVram(bool all) {
         uint8_t ofs = (vramCnt[6] >> 3) & 0x3;
         switch (vramCnt[6] & 0x7) { // MST
         case 0: // LCDC
-            lcdc[37].add(&vramG[0]);
+            next.lcdc[37].add(&vramG[0]);
             break;
 
         case 1: // Engine A BG
             for (int i = 0; i < 2; i++)
-                engABg[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramG[0]);
+                next.engABg[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramG[0]);
             break;
 
         case 2: // Engine A OBJ
             for (int i = 0; i < 2; i++)
-                engAObj[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramG[0]);
+                next.engAObj[((ofs & 2) << 1) + (ofs & 1) + (i << 1)].add(&vramG[0]);
             break;
 
         case 3: // 3D palette
-            pal3D[((ofs & 2) << 1) + (ofs & 1)] = &vramG[0];
+            next.pal3D[((ofs & 2) << 1) + (ofs & 1)] = &vramG[0];
             break;
 
         case 4: // Engine A BG ext pal
             for (int i = 0; i < 2; i++)
-                engAExtPal[((ofs & 1) << 1) + i] = &vramG[i << 13];
+                next.engAExtPal[((ofs & 1) << 1) + i] = &vramG[i << 13];
             break;
 
         case 5: // Engine A OBJ ext pal
-            engAExtPal[4] = &vramG[0];
+            next.engAExtPal[4] = &vramG[0];
             break;
         }
     }
@@ -805,19 +801,19 @@ void Memory::updateVram(bool all) {
         switch (vramCnt[7] & 0x7) { // MST
         case 0: // LCDC
             for (int i = 0; i < 2; i++)
-                lcdc[38 + i].add(&vramH[i << 14]);
+                next.lcdc[38 + i].add(&vramH[i << 14]);
             break;
 
         case 1: // Engine B BG
             for (int i = 0; i < 2; i++) {
-                engBBg[0 + i].add(&vramH[i << 14]);
-                engBBg[4 + i].add(&vramH[i << 14]);
+                next.engBBg[0 + i].add(&vramH[i << 14]);
+                next.engBBg[4 + i].add(&vramH[i << 14]);
             }
             break;
 
         case 2: // Engine B BG ext pal
             for (int i = 0; i < 4; i++)
-                engBExtPal[i] = &vramH[i << 13];
+                next.engBExtPal[i] = &vramH[i << 13];
             break;
         }
     }
@@ -826,26 +822,51 @@ void Memory::updateVram(bool all) {
     if (vramCnt[8] & BIT(7)) { // Enabled
         switch (vramCnt[8] & 0x7) { // MST
         case 0: // LCDC
-            lcdc[40].add(&vramI[0]);
+            next.lcdc[40].add(&vramI[0]);
             break;
 
         case 1: // Engine B BG
             for (int i = 0; i < 2; i++) {
-                engBBg[2 + i].add(&vramI[0]);
-                engBBg[6 + i].add(&vramI[0]);
+                next.engBBg[2 + i].add(&vramI[0]);
+                next.engBBg[6 + i].add(&vramI[0]);
             }
             break;
 
         case 2: // Engine B OBJ
             for (int i = 0; i < 8; i++)
-                engBObj[i].add(&vramI[0]);
+                next.engBObj[i].add(&vramI[0]);
             break;
 
         case 3: // Engine B OBJ ext pal
-            engBExtPal[4] = &vramI[0];
+            next.engBExtPal[4] = &vramI[0];
             break;
         }
     }
+
+    // Change the entries that differ, pointers before counts, so a reader sees a bank's old or new mappings
+    auto commit = [](VramMapping *slots, const VramMapping *from, int count) {
+        for (int i = 0; i < count; i++) {
+            if (slots[i].count == from[i].count && !memcmp(slots[i].mappings, from[i].mappings, sizeof(from[i].mappings)))
+                continue;
+            for (int m = 0; m < 7; m++)
+                *(uint8_t *volatile*)&slots[i].mappings[m] = from[i].mappings[m];
+            *(volatile uint8_t*)&slots[i].count = from[i].count;
+        }
+    };
+    commit(engABg, next.engABg, 32);
+    commit(engBBg, next.engBBg, 8);
+    commit(engAObj, next.engAObj, 16);
+    commit(engBObj, next.engBObj, 8);
+    commit(lcdc, next.lcdc, 64);
+    commit(vram7, next.vram7, 2);
+    auto commitPointers = [](uint8_t **pointers, uint8_t *const *from, int count) {
+        for (int i = 0; i < count; i++)
+            if (pointers[i] != from[i]) *(uint8_t *volatile*)&pointers[i] = from[i];
+    };
+    commitPointers(engAExtPal, next.engAExtPal, 5);
+    commitPointers(engBExtPal, next.engBExtPal, 5);
+    commitPointers(tex3D, next.tex3D, 4);
+    commitPointers(pal3D, next.pal3D, 6);
 
     // Update the memory maps where slots changed, at every mirror; games switch banks often, sometimes hundreds of
     // times a frame while loading, so remapping all of VRAM each time is too slow
