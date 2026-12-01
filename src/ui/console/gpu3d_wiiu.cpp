@@ -83,7 +83,7 @@ struct alignas(32) GpuVertex {
     float attrib[4]; // Polygon ID times 4 plus flags (1 = solid pixel, 2 = fog), the distance to the third edge, and two
                      // values for the depth
     float bounds[4]; // The lowest S and T texels the polygon can read, then the highest, for high-res 3D
-    float unused[4];
+    float far[4]; // The position again with the far end of the equal depth test's margin, for its second test
 };
 
 // Vertices fill 3 whole cache blocks in the 64-byte aligned vertex buffer, so they can be claimed before being written
@@ -155,6 +155,7 @@ private:
     static const uint32_t MAX_EDGE_INDICES = 2048 * 10 * 2; // Enough for every edge of the most polygons
 
     WHBGfxShaderGroup groups[12];
+    WHBGfxShaderGroup farGroup; // The vertex color shaders with positions from the far end of the equal test's margin
     GX2Sampler samplers[9];
     GX2ContextState *state = nullptr;
     GX2ColorBuffer colorBuffer;
@@ -251,6 +252,14 @@ bool Gpu3DWiiU::init() {
         // The assembler can only enable the red channel of a second output, so enable all of them here
         if (i < 4 || i == 7 || i == 9 || i == 10) groups[i].pixelShader->regs.cb_shader_mask = 0xFF;
     }
+    if (!WHBGfxLoadGFDShaderGroup(&farGroup, 0, gpu3d_color_gsh)) return false;
+    WHBGfxInitShaderAttribute(&farGroup, "position", 0, offsetof(GpuVertex, far), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&farGroup, "tex_coords", 0, offsetof(GpuVertex, tex), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&farGroup, "vtx_color", 0, offsetof(GpuVertex, color), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&farGroup, "vtx_attr", 0, offsetof(GpuVertex, attrib), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&farGroup, "tex_bounds", 0, offsetof(GpuVertex, bounds), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    if (!WHBGfxInitFetchShader(&farGroup)) return false;
+    farGroup.pixelShader->regs.cb_shader_mask = 0xFF;
 
     // Set up nearest-neighbor samplers for each combination of clamping, repeating and flipping
     static const GX2TexClampMode modes[] = { GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_CLAMP_MODE_MIRROR };
@@ -1031,6 +1040,26 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     // draws of the current group of masks are kept to mark again for a shadow with another ID
     size_t masksFirst = 0, masksEnd = 0;
     int lastShadowId = -1;
+    // Whether polygons with the equal depth test changed the marks since the current group of masks made them
+    bool marksLost = false;
+
+    // Clear the stencil's top bit over the whole screen
+    auto clearAllMarks = [&]() {
+        WHBGfxShaderGroup &group = groups[0];
+        GX2SetFetchShader(&group.fetchShader);
+        GX2SetVertexShader(group.vertexShader);
+        GX2SetPixelShader(group.pixelShader);
+        GX2SetDepthStencilControl(TRUE, FALSE, GX2_COMPARE_FUNC_ALWAYS, TRUE, FALSE,
+            GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP,
+            GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP,
+            GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
+        GX2SetStencilMask(0x80, 0x80, 0, 0x80, 0x80, 0);
+        GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+        GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
+            NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
+        GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, QUAD, 1);
+        GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
+    };
 
     // Draw a group of triangles
     auto submitDraw = [&](GpuDraw &draw) {
@@ -1059,10 +1088,38 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 ci(hi[4] * 1000), ci(lo[5] * 1000), ci(hi[5] * 1000), ci(lo[6] * 1000), ci(hi[7] * 1000));
         }
 #endif
-        bindDraw(draw);
         GX2PrimitiveMode primitive = draw.primitive();
         GX2CompareFunction func = wBuffer ? (draw.depthEqual ? GX2_COMPARE_FUNC_GEQUAL : GX2_COMPARE_FUNC_GREATER) :
             (draw.depthEqual ? GX2_COMPARE_FUNC_LEQUAL : GX2_COMPARE_FUNC_LESS);
+
+        // The equal depth test passes within a margin either way: the vertices are placed at its near end, tested to
+        // be no farther than the depth, and also carry its far end, tested first to set the stencil's top bit over
+        // the polygon where the depth isn't past it and clear it elsewhere; the draw then only goes where it's set,
+        // clearing it where it draws. The bits left over only matter to shadows, which then make their marks again
+        bool equalMarks = draw.depthEqual && !draw.shadow;
+        if (equalMarks) {
+            if (masksEnd) marksLost = true;
+            GX2SetFetchShader(&farGroup.fetchShader);
+            GX2SetVertexShader(farGroup.vertexShader);
+            GX2SetPixelShader(farGroup.pixelShader);
+            // Translucent pixels aren't drawn over ones from the same ID, so those aren't marked
+            bool idTest = !draw.solid && !draw.split;
+            GX2SetDepthStencilControl(TRUE, FALSE, wBuffer ? GX2_COMPARE_FUNC_LEQUAL : GX2_COMPARE_FUNC_GEQUAL, TRUE,
+                FALSE, idTest ? GX2_COMPARE_FUNC_NOT_EQUAL : GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE,
+                GX2_STENCIL_FUNCTION_ZERO, GX2_STENCIL_FUNCTION_ZERO, GX2_COMPARE_FUNC_ALWAYS,
+                GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
+            GX2SetStencilMask(0x7F, 0x80, draw.stencil | 0x80, 0x7F, 0x80, draw.stencil | 0x80);
+            GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+            GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
+                NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
+            drawVertices(primitive, draw.count, draw.first);
+            GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
+        }
+        bindDraw(draw);
+        // With marks, the stencil test passes where the top bit is set, which the reference has clear
+        GX2CompareFunction stencilFunc = equalMarks ? GX2_COMPARE_FUNC_NOT_EQUAL :
+            draw.solid ? GX2_COMPARE_FUNC_ALWAYS : GX2_COMPARE_FUNC_NOT_EQUAL;
+        uint8_t stencilTest = equalMarks ? 0x80 : 0x7F, stencilWrite = equalMarks ? 0xFF : 0x7F;
         GX2SetColorControl(GX2_LOGIC_OP_COPY, draw.translucent ? 0x01 : 0x00, FALSE, TRUE);
 
         // The stencil buffer's low bits track the polygon ID of each pixel, with a flag if it was translucent,
@@ -1082,6 +1139,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, QUAD, 1);
                 masksFirst = &draw - draws.data();
                 lastShadowId = -1;
+                marksLost = false;
             }
 
             // Masks draw nothing, but mark the pixels where they fail the depth test
@@ -1093,7 +1151,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             // A shadow with another ID than the last one in the group is drawn where the masks marked, like on the DS,
             // so the marks the last one removed are made again
             int id = draw.stencil & 0x3F;
-            if (lastShadowId >= 0 && lastShadowId != id) {
+            if ((lastShadowId >= 0 && lastShadowId != id) || marksLost) {
+                if (marksLost) clearAllMarks();
                 for (size_t i = masksFirst; i < masksEnd; i++) {
                     bindDraw(draws[i]);
                     markMasks(draws[i]);
@@ -1101,6 +1160,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 bindDraw(draw);
             }
             lastShadowId = id;
+            marksLost = false;
 
             // Shadows aren't drawn over pixels with their own ID, so first remove the marks under those
             GX2SetDepthStencilControl(TRUE, FALSE, GX2_COMPARE_FUNC_ALWAYS, TRUE, FALSE,
@@ -1133,25 +1193,42 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             // Only modulated textures can give both, since other modes use the polygon's alpha
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, std::max(0.99f, alphaMin));
             GX2SetDepthStencilControl(TRUE, TRUE, func, TRUE, FALSE,
-                GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP,
-                GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP,
-                GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
-            GX2SetStencilMask(0x7F, 0x7F, draw.stencil & 0x3F, 0x7F, 0x7F, draw.stencil & 0x3F);
+                equalMarks ? GX2_COMPARE_FUNC_NOT_EQUAL : GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE,
+                GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS,
+                GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
+            GX2SetStencilMask(stencilTest, stencilWrite, draw.stencil & 0x3F, stencilTest, stencilWrite, draw.stencil & 0x3F);
             GX2SetTargetChannelMasks(colorMask, attribs ? GX2_CHANNEL_MASK_RGBA : NO_CHANNELS,
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
             drawVertices(primitive, draw.count, draw.first);
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
             if (draw.shader != 1) return;
+            if (equalMarks) {
+                // Translucent pixels aren't drawn over ones from the same ID, which the marks can't test with, so
+                // the marks over those are cleared first
+                WHBGfxShaderGroup &group = groups[0];
+                GX2SetFetchShader(&group.fetchShader);
+                GX2SetVertexShader(group.vertexShader);
+                GX2SetPixelShader(group.pixelShader);
+                GX2SetDepthStencilControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS, TRUE, FALSE,
+                    GX2_COMPARE_FUNC_EQUAL, GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_REPLACE,
+                    GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP,
+                    GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
+                GX2SetStencilMask(0x7F, 0x80, draw.stencil, 0x7F, 0x80, draw.stencil);
+                GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+                GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
+                    NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
+                drawVertices(primitive, draw.count, draw.first);
+                GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
+            }
             WHBGfxShaderGroup &trans = groups[3];
             GX2SetFetchShader(&trans.fetchShader);
             GX2SetVertexShader(trans.vertexShader);
             GX2SetPixelShader(trans.pixelShader);
         }
-        GX2SetDepthStencilControl(TRUE, draw.depthWrite, func, TRUE, FALSE,
-            draw.solid ? GX2_COMPARE_FUNC_ALWAYS : GX2_COMPARE_FUNC_NOT_EQUAL, GX2_STENCIL_FUNCTION_REPLACE,
+        GX2SetDepthStencilControl(TRUE, draw.depthWrite, func, TRUE, FALSE, stencilFunc, GX2_STENCIL_FUNCTION_REPLACE,
             GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS,
             GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
-        GX2SetStencilMask(0x7F, 0x7F, draw.stencil, 0x7F, 0x7F, draw.stencil);
+        GX2SetStencilMask(stencilTest, stencilWrite, draw.stencil, stencilTest, stencilWrite, draw.stencil);
         // Only solid pixels set all the attributes, since translucent ones keep the solid polygon's ID underneath, but
         // translucent ones that write depth set it there too, which fog uses: Mario Kart's translucent road would
         // otherwise be fogged by the sky's depth behind it
@@ -1390,13 +1467,21 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             // Wireframe edges are opaque; toon and highlight colors come from the shader, by the red level
             float alpha = wireframe ? 1.0f : (polygon->alpha / 63.0f);
             auto place = [&](GpuVertex &out, float x, float y, float z, float w) {
-                // The DS passes the equal depth test within a margin, so those polygons are drawn that much closer,
-                // which shadows and other decals on the ground rely on, since their depth isn't exactly the ground's
+                // The DS passes the equal depth test within a margin on both sides, which shadows and other decals on
+                // the ground rely on, since their depth isn't exactly the ground's; those polygons are drawn that much
+                // closer, and also placed that much farther, to mark first where the depth isn't past the far end
                 float depth;
-                if (polygon->depthTestEqual)
+                if (polygon->depthTestEqual) {
                     depth = wBuffer ? (minW / std::max(w - 0xFF, minW)) : (std::max(z - 0x200, 0.0f) / 0x1000000);
-                else
+                    float far = wBuffer ? (minW / (w + 0xFF)) : (std::min(z + 0x200, float(0x1000000)) / 0x1000000);
+                    out.far[0] = ((x + 0.5f - EDGE_BIAS) * xScale - 1) * w;
+                    out.far[1] = (1 - (y + 0.5f - EDGE_BIAS) * yScale) * w;
+                    out.far[2] = far * w;
+                    out.far[3] = w;
+                }
+                else {
                     depth = wBuffer ? (minW / w) : (z / 0x1000000);
+                }
                 out.pos[0] = ((x + 0.5f - EDGE_BIAS) * xScale - 1) * w;
                 out.pos[1] = (1 - (y + 0.5f - EDGE_BIAS) * yScale) * w;
                 out.pos[2] = depth * w;
