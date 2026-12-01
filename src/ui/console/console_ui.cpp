@@ -208,7 +208,7 @@ const uint8_t ConsoleUI::charWidths[] = {
     10, 20, 20, 8, 12, 19, 9, 30, 20, 21,
     21, 21, 12, 16, 12, 20, 17, 29, 17, 17,
     16, 9, 8, 9, 12, 40, 40, 40, 40, 40,
-    46, 46
+    46, 46, 40
 };
 
 void ConsoleUI::drawRectangle(float x, float y, float w, float h, uint32_t color) {
@@ -229,7 +229,7 @@ void ConsoleUI::drawString(std::string string, float x, float y, float size, uin
     uint32_t last = 0;
     for (size_t i = 0; i < string.size();) {
         uint32_t c = MenuFont::next(string, i);
-        if ((c >= 0x7F && c <= 0x85) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
+        if ((c >= 0x7F && c <= 0x86) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
             float tx = 48.0f * ((c - 32) % 10);
             float ty = 48.0f * ((c - 32) / 10);
             drawTexture(fontTexture, tx, ty, 47, 47, x + offset * size / 48, y + menuTop, size, size, true, 0, color);
@@ -331,7 +331,7 @@ int ConsoleUI::stringWidth(const std::string &string) {
     uint32_t last = 0;
     for (size_t i = 0; i < string.size();) {
         uint32_t c = MenuFont::next(string, i);
-        if ((c >= 0x7F && c <= 0x85) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
+        if ((c >= 0x7F && c <= 0x86) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
             width += charWidths[c - 32];
             last = 0;
             continue;
@@ -2079,6 +2079,7 @@ void ConsoleUI::settingsMenu() {
         // Create a list of settings and current values, remembering what each one changes
         std::vector<MenuItem> settings;
         std::vector<std::pair<int*, int>> values;
+        std::vector<const std::vector<std::string>*> choiceLists;
         auto header = [&](const char *name) {
             settings.push_back(MenuItem(name, true));
             values.push_back({ nullptr, 0 });
@@ -2086,6 +2087,8 @@ void ConsoleUI::settingsMenu() {
         auto add = [&](const char *name, int &value, const std::vector<std::string> &choices) {
             settings.push_back(MenuItem(name, choices[value % choices.size()]));
             values.push_back({ &value, (int)choices.size() });
+            choiceLists.resize(settings.size() - 1);
+            choiceLists.push_back(&choices);
         };
         int nicknameIndex = -1, dnsIndex = -1, syncIndex = -1, aboutIndex = -1;
 
@@ -2203,9 +2206,19 @@ void ConsoleUI::settingsMenu() {
 
         // Handle menu input
         if (pressed & defaultKeys[INPUT_A]) {
-            // Change the chosen setting to its next value
+            // Change the chosen setting to its next value, or let a tap pick from a list when there are more than two;
+            // the menu leaves touch mode on only when a tap chose the item
             int *value = values[index].first;
-            if (value) {
+            if (value && touchMode && values[index].second > 2) {
+                const std::vector<std::string> &choices = *choiceLists[index];
+                std::vector<MenuItem> items;
+                for (int i = 0; i < (int)choices.size(); i++)
+                    items.push_back(MenuItem(choices[i], (i == *value % values[index].second) ? "\x86" : ""));
+                int choice = *value % values[index].second;
+                if (menu(settings[index].name, items, choice, "", "", true) & defaultKeys[INPUT_A])
+                    *value = choice;
+            }
+            else if (value) {
                 *value = (*value + 1) % values[index].second;
             }
             else if (input >= 0) {
