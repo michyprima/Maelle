@@ -25,7 +25,7 @@ public:
     static int screenPosition;
     static int screenRotation;
     static int screenArrangement;
-    static int screenSizing;
+    static int screenSizing; // Even, Enlarge Top, Enlarge Bottom, Lean Top, Lean Bottom
     static int screenGap;
     static int aspectRatio;
     static int integerScale;
@@ -34,6 +34,9 @@ public:
     // Set by frontends while a second display is available; arrangements 4 and 5 then give it the bottom screen, like
     // single screen arrangement, and are horizontal and vertical otherwise
     static bool splitDisplays;
+    // Whether screen sizing makes the bottom screen the larger one, or the one shown on the TV with a single screen
+    static bool bottomFavoured() { return screenSizing == 2 || screenSizing == 4; }
+
     static int arrangement() {
         if (screenArrangement < 4) return screenArrangement;
         return splitDisplays ? 3 : (screenArrangement == 4) ? 2 : 1;

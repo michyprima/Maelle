@@ -51,6 +51,22 @@ void ScreenLayout::addSettings() {
     Settings::add(layoutSettings);
 }
 
+static void leanScales(float across, float along, float winAcross, float winAlong, bool integer, float &large, float &small) {
+    // Scale two screens placed next to each other along one direction so the small one is 3/4 the size of the large
+    // one, like 4x and 3x side by side at 1080p, or with integer scaling, the nearest whole scale to that below the
+    // large one's
+    if (!integer) {
+        large = std::min(winAcross / across, winAlong / (along * 1.75f));
+        small = large * 0.75f;
+        return;
+    }
+    auto smallOf = [](int l) { return (l > 1) ? std::min(l - 1, (l * 3 + 2) / 4) : 1; };
+    int l = std::max(1, (int)std::min(winAcross / across, winAlong / along));
+    while (l > 1 && (l + smallOf(l)) * along > winAlong) l--;
+    large = l;
+    small = smallOf(l);
+}
+
 int ScreenLayout::hingeReserve(bool single) {
     // Give the space the screens always leave for a frame's hinge, even if it makes them smaller, which is the hinge at
     // its thinnest and the borders the frame draws around the screens beside it
@@ -177,6 +193,9 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
                     if (integerScale) largeScale = (int)largeScale;
                     smallScale = largeScale;
                 }
+                else if (screenSizing >= 3) { // Lean Top/Bottom
+                    leanScales(width, height, winWidth, fitHeight, integerScale, largeScale, smallScale);
+                }
                 else { // Enlarge Top/Bottom
                     float baseRatio = (float)width / height;
 
@@ -216,6 +235,9 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
                 if (integerScale) largeScale = (int)largeScale;
                 smallScale = largeScale;
             }
+            else if (screenSizing >= 3) { // Lean Top/Bottom
+                leanScales(height, width, winHeight, winWidth, integerScale, largeScale, smallScale);
+            }
             else { // Enlarge Top/Enlarge Bottom
                 float baseRatio = (float)width / height;
 
@@ -235,13 +257,13 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
         }
 
         // Calculate the dimensions of each screen
-        if (screenSizing == 1) { // Enlarge Top
+        if (screenSizing == 1 || screenSizing == 3) { // Enlarge/Lean Top
             topWidth = largeScale * width;
             botWidth = smallScale * width;
             topHeight = largeScale * height;
             botHeight = smallScale * height;
         }
-        else { // Even/Enlarge Bottom
+        else { // Even/Enlarge/Lean Bottom
             topWidth = smallScale * width;
             botWidth = largeScale * width;
             topHeight = smallScale * height;

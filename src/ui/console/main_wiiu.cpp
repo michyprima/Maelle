@@ -990,7 +990,7 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     // Override the gamepad screen texture with the other screen in single screen mode
     GX2Texture *tempTexture = nullptr, *tempLast = (GX2Texture*)drawLastScreen;
     if (running && tw >= 240 && !(ConsoleUI::gbaMode && ScreenLayout::gbaCrop) && ScreenLayout::arrangement() == 3) {
-        bool bottom = (ScreenLayout::screenSizing < 2);
+        bool bottom = !ScreenLayout::bottomFavoured();
         if (screensComposed) {
             tempTexture = (GX2Texture*)composed[bottom];
             if (drawLastScreen) tempLast = (GX2Texture*)composedLast[bottom];

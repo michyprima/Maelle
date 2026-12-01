@@ -503,11 +503,11 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             // Leave room for the frames' hinges, which go on the side of a single screen away from the other one, like
             // updateFrames places them
             layout.frameHinge = (frameColor != 0);
-            layout.singleIsBottom = !gbaMode && ScreenLayout::screenSizing == 2;
+            layout.singleIsBottom = !gbaMode && ScreenLayout::bottomFavoured();
             layout.update(uiWidth, uiHeight, gbaMode);
             if (touchLayout) {
                 touchLayout->frameHinge = (frameColor != 0);
-                touchLayout->singleIsBottom = gbaMode || ScreenLayout::screenSizing != 2;
+                touchLayout->singleIsBottom = gbaMode || !ScreenLayout::bottomFavoured();
                 touchLayout->update(touchLayout->winWidth, touchLayout->winHeight, gbaMode);
             }
             if (touchLayout) updateFrames(touchLayout);
@@ -638,8 +638,8 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         texGba = gbaMode;
         // Update the screen textures before starting the frame, since copying them doesn't need to hold up the GPU
         // renderer's access to the GPU; building high-res screens needs both, whichever are shown
-        bool showTop = (ScreenLayout::arrangement() != 3 || ScreenLayout::screenSizing < 2);
-        bool showBot = (ScreenLayout::arrangement() != 3 || ScreenLayout::screenSizing == 2);
+        bool showTop = (ScreenLayout::arrangement() != 3 || !ScreenLayout::bottomFavoured());
+        bool showBot = (ScreenLayout::arrangement() != 3 || ScreenLayout::bottomFavoured());
         screensComposed = compose;
         if (!gbaMode && gbaPackedData) {
             // Drop the last packed GBA frame once the cropped GBA screen isn't shown
@@ -1061,8 +1061,9 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             }
         }
         else if (hotkeyPressed(INPUT_SCRN_SWAP, pressed, held)) {
-            // Toggle between favoring the top or bottom screen
-            ScreenLayout::screenSizing = (ScreenLayout::screenSizing == 1) ? 2 : 1;
+            // Toggle between favoring the top or bottom screen, keeping how much
+            static const int swapped[] = { 1, 2, 1, 4, 3 };
+            ScreenLayout::screenSizing = swapped[ScreenLayout::screenSizing % 5];
             changed = true;
         }
     }
@@ -1179,7 +1180,7 @@ bool ConsoleUI::updatePointer(uint32_t held, ScreenLayout *gamepad) {
     ScreenLayout *layouts[] = { &layout, gamepad };
     for (int i = 0; i < 2; i++) {
         if (!layouts[i]) continue;
-        if (ScreenLayout::arrangement() == 3 && (ScreenLayout::screenSizing == 2) == (i == 1)) continue;
+        if (ScreenLayout::arrangement() == 3 && ScreenLayout::bottomFavoured() == (i == 1)) continue;
         ScreenLayout &l = *layouts[i];
         float px, py;
         switch (ScreenLayout::screenRotation) {
@@ -1263,7 +1264,7 @@ void ConsoleUI::updateFrames(ScreenLayout *gamepad) {
     int count = (gbaMode || ScreenLayout::arrangement() == 3) ? 1 : 2;
     for (int i = 0; i < 2; i++) {
         ScreenLayout &l = *layouts[i];
-        bool bottom = (count == 2) ? false : gbaMode ? (i == 1) : ((ScreenLayout::screenSizing == 2) != (i == 1));
+        bool bottom = (count == 2) ? false : gbaMode ? (i == 1) : (ScreenLayout::bottomFavoured() != (i == 1));
         screens[i][0] = { float(l.topX), float(l.topY), float(l.topWidth), float(l.topHeight), bottom };
         screens[i][1] = { float(l.botX), float(l.botY), float(l.botWidth), float(l.botHeight), true };
     }
@@ -2159,7 +2160,7 @@ void ConsoleUI::settingsMenu() {
     const std::vector<std::string> rotation = { "None", "Clockwise", "Counter-Clockwise" };
     const std::vector<std::string> arrangement = { "Automatic", "Vertical", "Horizontal", "Single Screen",
         "TV + GamePad (Horizontal)", "TV + GamePad (Vertical)" };
-    const std::vector<std::string> sizing = { "Even", "Enlarge Top", "Enlarge Bottom" };
+    const std::vector<std::string> sizing = { "Even", "Enlarge Top", "Enlarge Bottom", "Lean Top", "Lean Bottom" };
     const std::vector<std::string> gap = { "None", "Quarter", "Half", "Full" };
     const std::vector<std::string> filter = { "Nearest", "Upscaled", "Linear" };
     const std::vector<std::string> aspect = { "Default", "16:10", "16:9", "18:9" };
