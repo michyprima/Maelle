@@ -84,6 +84,8 @@ extern const uint8_t screen_gba_wiiu_gsh[];
 extern const uint8_t screen_blend_wiiu_gsh[];
 extern const uint8_t screen_sharp_wiiu_gsh[];
 extern const uint8_t screen_sharp_blend_wiiu_gsh[];
+extern const uint8_t screen_grid_wiiu_gsh[];
+extern const uint8_t screen_grid_blend_wiiu_gsh[];
 extern const uint8_t migoomba_maelle_gba[], migoomba_maelle_gba_end[];
 
 ScreenLayout gpLayout;
@@ -111,6 +113,8 @@ WHBGfxShaderGroup gbaGroup; // Builds the GBA screen from the core's 15-bit fram
 WHBGfxShaderGroup blendGroup; // Draws native screens averaged with the last frame's, for ghosting
 WHBGfxShaderGroup sharpGroup; // Draws screens with the sharp filter
 WHBGfxShaderGroup sharpBlendGroup; // The same averaged with the last frame's, for ghosting
+WHBGfxShaderGroup gridGroup; // Draws screens with the sharp filter and an LCD grid over them
+WHBGfxShaderGroup gridBlendGroup; // The same averaged with the last frame's, for ghosting
 GX2RBuffer posBuffer, texBuffer, colBuffer;
 GX2Sampler samplers[2];
 
@@ -545,7 +549,15 @@ void ConsoleUI::releaseTexture(void *texture) {
     delete (GX2Texture*)texture;
 }
 
-static void sharpValues(float *values, GX2Texture *texture, float tw, float th, float w, float h, int rotation) {
+// The LCD grid's gaps between DS pixels: their width as a share of a DS pixel's, at least a few tenths of a screen pixel
+// so they show at small scales, how much they darken, and the smallest scale that gets them
+constexpr float GRID_GAP = 0.2f;
+constexpr float GRID_MIN_GAP = 0.6f;
+constexpr float GRID_DARKEN = 0.4f;
+constexpr float GRID_MIN_SCALE = 2.0f;
+
+static bool sharpValues(float *values, GX2Texture *texture, float tw, float th, float w, float h, int rotation,
+        bool grid) {
     // Set the sharp shader's values for a texture drawn from tw by th texels to w by h pixels, turned if rotated: the
     // texture's size and one over it, where the edges start and end in a texel, half a pixel in, and the whole number
     // scale, at least 1, so a texel drawn smaller is filtered linearly. Sizes worked out from positions are kept from
@@ -556,22 +568,40 @@ static void sharpValues(float *values, GX2Texture *texture, float tw, float th, 
     float set[] = { width, height, 1 / width, 1 / height, 0.5f / sx, 0.5f / sy, 1 - 0.5f / sx, 1 - 0.5f / sy,
         sx, sy, 0, 0 };
     memcpy(values, set, sizeof(set));
+
+    // With the LCD grid, also set the texture's size in DS pixels, high-res screens having two texels for each, how
+    // many screen pixels a DS pixel takes, half the gap's width in DS pixels, which puts the gap on the right and bottom
+    // edges of each DS pixel, and the gap's values: its width, a share of a DS pixel's so it looks the same at every
+    // size, plus half a pixel, minus how much it darkens, and the most of a pixel it covers. Screens drawn less than
+    // twice the DS's size have no room for gaps, so they get only the sharp filter
+    if (!grid) return false;
+    float texels = (tw >= 480) ? 2 : 1;
+    float px = w / tw * texels, py = h / th * texels;
+    if (std::min(px, py) + 0.001f < GRID_MIN_SCALE) return false;
+    float gap = std::max(GRID_MIN_GAP, std::min(px, py) * GRID_GAP);
+    values[10] = gap / 2 / px;
+    values[11] = gap / 2 / py;
+    float gridSet[] = { width / texels, height / texels, px, py, gap / 2 + 0.5f, -GRID_DARKEN, std::min(gap, 1.0f), 0 };
+    memcpy(&values[12], gridSet, sizeof(gridSet));
+    return true;
 }
 
-static void drawQuad(GX2Texture *texture, bool filter, GX2Texture *last = nullptr, float *sharp = nullptr) {
+static void drawQuad(GX2Texture *texture, bool filter, GX2Texture *last = nullptr, float *sharp = nullptr,
+        bool grid = false) {
     // Draw a texture with the regular shader, or averaged with the last frame's for ghosting if given, with the sharp
-    // shaders if given their values
+    // shaders if given their values, or the LCD grid ones if those include the grid's
     if (!last && !sharp) {
         GX2SetPixelTexture(texture, group.pixelShader->samplerVars[0].location);
         GX2SetPixelSampler(&samplers[filter], group.pixelShader->samplerVars[0].location);
         GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
         return;
     }
-    WHBGfxShaderGroup &shaders = sharp ? (last ? sharpBlendGroup : sharpGroup) : blendGroup;
+    WHBGfxShaderGroup &shaders = !sharp ? blendGroup : grid ? (last ? gridBlendGroup : gridGroup) :
+        (last ? sharpBlendGroup : sharpGroup);
     GX2SetFetchShader(&shaders.fetchShader);
     GX2SetVertexShader(shaders.vertexShader);
     GX2SetPixelShader(shaders.pixelShader);
-    if (sharp) GX2SetPixelUniformReg(0, 12, sharp);
+    if (sharp) GX2SetPixelUniformReg(0, grid ? 20 : 12, sharp);
     GX2SetPixelTexture(texture, shaders.pixelShader->samplerVars[0].location);
     GX2SetPixelSampler(&samplers[filter], shaders.pixelShader->samplerVars[0].location);
     if (last) {
@@ -1004,10 +1034,10 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     GX2RSetAttributeBuffer(&posBuffer, 0, posBuffer.elemSize, bufOffset * 2);
     GX2RSetAttributeBuffer(&texBuffer, 1, texBuffer.elemSize, bufOffset);
     GX2RSetAttributeBuffer(&colBuffer, 2, colBuffer.elemSize, bufOffset * 2);
-    float sharp[12];
-    bool sharpScreen = drawSharp && running && tw >= 240;
-    if (sharpScreen) sharpValues(sharp, (GX2Texture*)texture, tw, th, w, h, rotation);
-    drawQuad((GX2Texture*)texture, filter, (GX2Texture*)drawLastScreen, sharpScreen ? sharp : nullptr);
+    float sharp[20];
+    bool sharpScreen = drawSharp && running && tw >= 240, grid = false;
+    if (sharpScreen) grid = sharpValues(sharp, (GX2Texture*)texture, tw, th, w, h, rotation, drawGrid);
+    drawQuad((GX2Texture*)texture, filter, (GX2Texture*)drawLastScreen, sharpScreen ? sharp : nullptr, grid);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
     if (lapScreen) gpuLap(HB_UI_GPU_SCREENS_TV_US);
 #endif
@@ -1041,8 +1071,9 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     GX2RSetAttributeBuffer(&texBuffer, 1, texBuffer.elemSize, bufOffset);
     GX2RSetAttributeBuffer(&colBuffer, 2, colBuffer.elemSize, bufOffset * 2);
     GX2Texture *drcTexture = tempTexture ? tempTexture : (GX2Texture*)texture;
-    if (sharpScreen) sharpValues(sharp, drcTexture, tw, th, (x2a - x1a) * 427, (y1a - y2a) * 240, rotation);
-    drawQuad(drcTexture, filter, tempLast, sharpScreen ? sharp : nullptr);
+    if (sharpScreen)
+        grid = sharpValues(sharp, drcTexture, tw, th, (x2a - x1a) * 427, (y1a - y2a) * 240, rotation, drawGrid);
+    drawQuad(drcTexture, filter, tempLast, sharpScreen ? sharp : nullptr, grid);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
     if (lapScreen) gpuLap(HB_UI_GPU_SCREENS_DRC_US);
 #endif
@@ -1735,6 +1766,16 @@ int runUi(int, void *) {
     WHBGfxInitShaderAttribute(&sharpBlendGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
     WHBGfxInitShaderAttribute(&sharpBlendGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
     WHBGfxInitFetchShader(&sharpBlendGroup);
+    WHBGfxLoadGFDShaderGroup(&gridGroup, 0, screen_grid_wiiu_gsh);
+    WHBGfxInitShaderAttribute(&gridGroup, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&gridGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&gridGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitFetchShader(&gridGroup);
+    WHBGfxLoadGFDShaderGroup(&gridBlendGroup, 0, screen_grid_blend_wiiu_gsh);
+    WHBGfxInitShaderAttribute(&gridBlendGroup, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&gridBlendGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&gridBlendGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitFetchShader(&gridBlendGroup);
 
     // Make a blank high-res 3D texture for screens without one, so their native 3D shows
     static uint32_t blank = 0;

@@ -114,6 +114,7 @@ uint32_t *ConsoleUI::screenFrame = ConsoleUI::framebuffer;
 uint32_t *ConsoleUI::lastFrame;
 void *ConsoleUI::drawLastScreen;
 bool ConsoleUI::drawSharp;
+bool ConsoleUI::drawGrid;
 bool ConsoleUI::changed;
 
 std::thread *ConsoleUI::coreThread;
@@ -730,8 +731,10 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 #endif
         }
 
-        // The sharp filter is drawn with the linear one, and the screens' texture coordinates moved
-        drawSharp = (Settings::screenFilter == 1);
+        // The sharp filter is drawn with the linear one, and the screens' texture coordinates moved; the LCD grid is
+        // the sharp filter with gaps darkened between the DS pixels
+        drawSharp = (Settings::screenFilter == 1 || Settings::screenFilter == 3);
+        drawGrid = (Settings::screenFilter == 3);
         if (gbaMode) {
             // Draw the GBA screen, or the one built from it, with the last one for ghosting
             drawLastScreen = composeGba ? (ghost ? composedLast[0] : nullptr) : lastGbaTexture;
@@ -755,7 +758,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             }
             drawLastScreen = nullptr;
         }
-        drawSharp = false;
+        drawSharp = drawGrid = false;
 
         // Text over the game is placed on the whole display, since only the menus are kept to 16:9
         uint32_t savedHeight = menuHeight, savedTop = menuTop;
@@ -2161,7 +2164,7 @@ void ConsoleUI::settingsMenu() {
         "TV + GamePad (Horizontal)", "TV + GamePad (Vertical)" };
     const std::vector<std::string> sizing = { "Even", "Enlarge Top", "Enlarge Bottom", "Lean Top", "Lean Bottom" };
     const std::vector<std::string> gap = { "None", "Quarter", "Half", "Full" };
-    const std::vector<std::string> filter = { "Nearest", "Sharp", "Linear" };
+    const std::vector<std::string> filter = { "Nearest", "Sharp", "Linear", "LCD Grid" };
     const std::vector<std::string> aspect = { "Default", "16:10", "16:9", "18:9" };
     std::vector<std::string> frame = { "Off" };
     frame.insert(frame.end(), ScreenFrame::colorNames, ScreenFrame::colorNames + ScreenFrame::COLOR_COUNT);

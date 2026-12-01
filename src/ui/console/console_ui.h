@@ -123,6 +123,7 @@ public:
     static uint32_t *lastFrame; // Where the last frame is, or null without ghosting
     static void *drawLastScreen; // The last frame's screen to average with the next one, if any
     static bool drawSharp; // Whether screens are drawn with the sharp filter, each texel scaled up by a whole number
+    static bool drawGrid; // Whether screens drawn with the sharp filter also get an LCD grid between the DS pixels
 
     static int showFpsCounter;
     static int selectLastRom;
