@@ -20,7 +20,9 @@
 // Frame capture for debug builds with FRAME_CAPTURE: records consecutive frames at each step of the pipeline, at
 // native resolution, so a dump can show where a frame first goes wrong. The 3D layer is recorded as the 2D engine
 // reads it, with which 3D frame and scanline each row was read at, then both screens as the 2D engine finishes them,
-// then what the UI draws, with which frame it was; 3D frames record what they were drawn with.
+// then what the UI draws, with which frame it was, and the high-res 3D frame it draws over them if there is one; 3D
+// frames record what they were drawn with. With high-res 3D, the 3D layer is recorded as the 2D engine reads it at the
+// DS's resolution.
 
 #pragma once
 
@@ -41,6 +43,9 @@ namespace FrameCapture {
         uint32_t rowVCount[192]; // The scanline the emulator was on when each row was read
         uint32_t screens[256 * 192 * 2]; // Both screens as the 2D engine finished them
         uint32_t ui[256 * 192 * 2]; // The screens as the UI got them, in RGBA8
+        uint32_t hiRes3D[512 * 384]; // With high-res 3D, the high-res 3D frame the UI drew over them, as the renderer packs it
+        uint32_t hiResScreens; // Which screens that was drawn on: 1 top, 2 bottom, 3 both, 0 none
+        uint32_t hiResShift; // The 3D layer's scroll it was drawn with
     };
 
     struct Render {
@@ -58,7 +63,12 @@ namespace FrameCapture {
     inline uint32_t firstFrame = 0; // The first captured frame number
     inline uint32_t renderId = 0; // The current 3D frame's ID
     inline Frame *frames = nullptr;
-    inline Render renders[RENDERS];
+    inline Render renders[RENDERS + 1]; // The last one takes 3D frames drawn after a capture, which aren't recorded
+
+    // Get the record for a 3D frame, by its ID; ID 0 means it isn't recorded
+    inline Render &render(uint32_t id) {
+        return renders[id ? (id % RENDERS) : RENDERS];
+    }
 
     // Get the capture slot for an emulator frame, if it's being captured
     inline Frame *slot(uint32_t frame) {

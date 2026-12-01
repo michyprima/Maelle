@@ -180,14 +180,29 @@ uint32_t *Gpu3DRenderer::getNativeLine(int line, int &shift) {
     if (resShift && hardwareFrame) {
         getLine1(line * 2, false);
         getLine1(line * 2 + 1, false);
+        uint32_t *data;
         if (uint32_t *native = hardwareNative) {
             DCInvalidateRange(&native[line * 256], 256 * sizeof(uint32_t));
             shift = 0;
-            return &native[line * 256];
+            data = &native[line * 256];
         }
-        forgetHardwareRows(line * 2, 2);
-        shift = 1;
-        return lineData(line * 2);
+        else {
+            forgetHardwareRows(line * 2, 2);
+            shift = 1;
+            data = lineData(line * 2);
+        }
+#ifdef FRAME_CAPTURE
+        // Record the row as the 2D engine reads it, at the DS's resolution
+        if (line < 192) {
+            if (FrameCapture::Frame *capture = FrameCapture::slot(FrameCapture::emuFrame)) {
+                for (int x = 0; x < 256; x++)
+                    capture->layer[line * 256 + x] = data[x << shift];
+                capture->rowRender[line] = FrameCapture::renderId;
+                capture->rowVCount[line] = core->gpu.readVCount();
+            }
+        }
+#endif
+        return data;
     }
     shift = resShift;
     return getLine(line);
@@ -268,9 +283,10 @@ uint32_t *Gpu3DRenderer::getLine1(int line, bool forget) {
 void Gpu3DRenderer::drawScanline(int line) {
     if (line == 0) {
 #ifdef FRAME_CAPTURE
-        // Record what the 3D frame starts with
-        captureId = ++FrameCapture::renderId;
-        FrameCapture::Render &render = FrameCapture::renders[captureId % FrameCapture::RENDERS];
+        // Record what the 3D frame starts with, until a capture is done, so the records stay those of its frames
+        int captureState = FrameCapture::state.load();
+        captureId = (captureState == 2 || captureState == 3) ? 0 : ++FrameCapture::renderId;
+        FrameCapture::Render &render = FrameCapture::render(captureId);
         render = {};
         render.id = captureId;
         render.emuFrame = FrameCapture::emuFrame;

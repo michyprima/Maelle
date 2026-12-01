@@ -984,7 +984,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetPixelSampler(&samplers[4], 1);
             uint16_t offset = renderer->getClearImageOffset();
 #ifdef FRAME_CAPTURE
-            FrameCapture::renders[renderer->captureId % FrameCapture::RENDERS].clearImageOffset = offset | 0x10000;
+            FrameCapture::render(renderer->captureId).clearImageOffset = offset | 0x10000;
 #endif
             float scale = 1 << shift;
             // Pixel centers are half a pixel past whole numbers, so rounding them down is safe from small errors
@@ -2102,7 +2102,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         waitForGpu(submitted);
         HB_ADD_US(HB_GPU_DRAW_US, hbDraw);
 #ifdef FRAME_CAPTURE
-        FrameCapture::renders[renderer->captureId % FrameCapture::RENDERS].endTime = OSGetSystemTime();
+        FrameCapture::render(renderer->captureId).endTime = OSGetSystemTime();
 #endif
     }
 

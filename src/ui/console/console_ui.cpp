@@ -600,6 +600,11 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             if (FrameCapture::Frame *capture = FrameCapture::slot(core->gpu.lastFrameId)) {
                 memcpy(capture->ui, framebuffer, sizeof(capture->ui));
                 capture->uiFrame = uiFrame;
+                if (hiRes) {
+                    memcpy(capture->hiRes3D, hiRes, sizeof(capture->hiRes3D));
+                    capture->hiResScreens = screens3D;
+                    capture->hiResShift = shift3D;
+                }
             }
         }
         if (FrameCapture::state.load() == 1 && FrameCapture::emuFrame >= FrameCapture::firstFrame + FrameCapture::FRAMES + 6)
