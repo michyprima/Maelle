@@ -620,7 +620,7 @@ static bool initCompose() {
     return true;
 }
 
-void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, bool hiResTop, int hiResShift, bool packed, bool high) {
+void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high) {
     // Build both screens into the next targets, at twice the size if high, putting the high-res 3D over the screen it's
     // on, read moved across by a scrolled 3D layer's shift, then set the TV's state up again for drawing; packed screens are the core's frames as they are, which the
     // shader converts
@@ -647,7 +647,7 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, bool hiResT
         GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
         GX2SetPixelTexture((GX2Texture*)(i ? bottom : top), shaders.pixelShader->samplerVars[0].location);
         GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[0].location);
-        bool hasHiRes = (hiResTop == !i && hiRes);
+        bool hasHiRes = ((hiResScreens & (1 << i)) && hiRes);
         GX2Texture *screenHiRes = (GX2Texture*)(hasHiRes ? hiRes : blankHiRes);
         float offset[] = { hasHiRes ? hiResShift / 256.0f : 0.0f, 0, 0, 0 };
         GX2SetPixelUniformReg(0, 4, offset);

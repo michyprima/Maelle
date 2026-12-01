@@ -154,6 +154,10 @@ void Gpu::loadState(FILE *file, uint32_t) {
     fread(&fifoDmas, sizeof(fifoDmas), 1, file);
     fread(fifoLines[vCount < 192 ? vCount : 0], 2, 256, file);
 
+    // Lines before the loaded one aren't known, so take them as sent with the current display swap
+    for (uint32_t &swaps: lineSwaps)
+        swaps = (powCnt1 & BIT(15)) ? ~0 : 0;
+
     // Drop the 2D threads' frame, since the loaded scanline can be anywhere in it; sleeping threads would never take
     // the rest of a fast 2D frame, leaving the emulator waiting for them at V-blank
     // The rest of this frame is drawn here instead, and the threads start again with the next one
@@ -218,7 +222,7 @@ uint16_t Gpu::rgb6ToRgb5(uint32_t color) {
     return BIT(15) | (b << 10) | (g << 5) | r;
 }
 
-bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, bool *top3D, uint32_t **packed, int *shift3D) {
+bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens3D, uint32_t **packed, int *shift3D) {
     // Check if a new frame is ready
     if (!ready.load())
         return false;
@@ -372,7 +376,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, bool *top3D,
     freeFramebuffer(buffers.framebuffer);
     if (hiRes3D) {
         *hiRes3D = buffers.hiRes3D;
-        if (top3D) *top3D = buffers.top3D;
+        if (screens3D) *screens3D = buffers.screens3D;
         if (shift3D) *shift3D = buffers.shift3D;
     }
     else {
@@ -529,6 +533,13 @@ void Gpu::gbaScanline308() {
 
 void Gpu::scanline256() {
     if (vCount < 192) {
+        // Note which screen each engine's line was sent to, since games can swap the screens partway through a frame,
+        // as Phantom Hourglass does to slide its map from one screen to the other
+        if (powCnt1 & BIT(15))
+            lineSwaps[vCount >> 5] |= BIT(vCount & 31);
+        else
+            lineSwaps[vCount >> 5] &= ~BIT(vCount & 31);
+
         if (thread && !fastFrame) {
             // Finish each engine's scanline, drawing it here if its thread hasn't started it, or waiting for it
             // Engine B comes first, since its thread shares a core and is more likely to be behind
@@ -667,26 +678,41 @@ void Gpu::scanline355() {
         if (frames == 0 && framebuffers.size() < 2) {
             EP_START(frameCopy);
             Buffers buffers;
+            // Each line goes to the screens by the display swap it was sent out with; check for lines that differ from
+            // the first, so a frame with one swap all through is handled whole
+            uint32_t first = (lineSwaps[0] & BIT(0)) ? ~0 : 0;
+            bool mixed = false;
+            for (uint32_t swaps: lineSwaps)
+                mixed |= (swaps != first);
+            bool swapped = first;
             if (drawBuffer) {
-                // Use the buffer the engines drew into, fixing the screen order if display swap changed mid-frame
+                // Use the buffer the engines drew into, fixing the screen order of lines sent with the other display swap
                 buffers.framebuffer = drawBuffer;
                 drawBuffer = nullptr;
-                if (!(powCnt1 & BIT(0))) // LCDs disabled
+                if (!(powCnt1 & BIT(0))) { // LCDs disabled
                     memset(buffers.framebuffer, 0, 256 * 192 * 2 * sizeof(uint32_t));
-                else if (bool(powCnt1 & BIT(15)) != drawSwap)
+                }
+                else if (mixed) {
+                    for (int y = 0; y < 192; y++) {
+                        uint32_t *line = &buffers.framebuffer[y * 256];
+                        if (bool(lineSwaps[y >> 5] & BIT(y & 31)) != drawSwap)
+                            std::swap_ranges(line, &line[256], &line[256 * 192]);
+                    }
+                }
+                else if (swapped != drawSwap) {
                     std::swap_ranges(buffers.framebuffer, &buffers.framebuffer[256 * 192], &buffers.framebuffer[256 * 192]);
+                }
             }
             else {
-                // Copy the completed sub-framebuffers to a new framebuffer
+                // Copy the completed sub-framebuffers to a new framebuffer, each line by the display swap it was sent with
                 buffers.framebuffer = newFramebuffer(256 * 192 * 2);
                 if (powCnt1 & BIT(0)) { // LCDs enabled
-                    if (powCnt1 & BIT(15)) { // Display swap
-                        memcpy(&buffers.framebuffer[0], core->gpu2D[0].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
-                        memcpy(&buffers.framebuffer[256 * 192], core->gpu2D[1].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
-                    }
-                    else {
-                        memcpy(&buffers.framebuffer[0], core->gpu2D[1].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
-                        memcpy(&buffers.framebuffer[256 * 192], core->gpu2D[0].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
+                    for (int y = 0; y < 192; y++) {
+                        bool swap = mixed ? bool(lineSwaps[y >> 5] & BIT(y & 31)) : swapped;
+                        memcpy(&buffers.framebuffer[(swap ? 0 : 256 * 192) + y * 256],
+                            &core->gpu2D[0].getFramebuffer()[y * 256], 256 * sizeof(uint32_t));
+                        memcpy(&buffers.framebuffer[(swap ? 256 * 192 : 0) + y * 256],
+                            &core->gpu2D[1].getFramebuffer()[y * 256], 256 * sizeof(uint32_t));
                     }
                 }
                 else {
@@ -716,7 +742,8 @@ void Gpu::scanline355() {
                 buffers.shift3D = (fastFrame ? drawers[0] : &core->gpu2D[0])->get3DShift();
                 HB_ADD_US(HB_EMU_HIRES_US, hbHiRes);
                 EP_ADD(EP_HIRES, hiRes);
-                buffers.top3D = (powCnt1 & BIT(15));
+                // Engine A's lines, with the 3D, are on the top screen with display swap, and on both if it changed
+                buffers.screens3D = mixed ? 3 : swapped ? 1 : 2;
             }
 
             buffers.id = frameNumber;

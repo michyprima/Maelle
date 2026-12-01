@@ -52,7 +52,7 @@ public:
     void saveState(FILE *file);
     void loadState(FILE *file, uint32_t version);
 
-    bool getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D = nullptr, bool *top3D = nullptr,
+    bool getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D = nullptr, int *screens3D = nullptr,
         uint32_t **packed = nullptr, int *shift3D = nullptr);
     uint32_t frameNumber = 0; // Frames finished, counting ones that weren't queued, to number frames
     uint32_t lastFrameId = 0; // The number of the frame getFrame last gave
@@ -86,7 +86,7 @@ private:
     struct Buffers {
         uint32_t *framebuffer = nullptr;
         uint32_t *hiRes3D = nullptr;
-        bool top3D = false;
+        int screens3D = 0; // The screens engine A's lines went to, so the high-res 3D goes over them: bit 0 for the top
         int shift3D = 0; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
         uint32_t id = 0; // The frame's number
     };
@@ -94,6 +94,7 @@ private:
     std::queue<Buffers> framebuffers;
     uint32_t *drawBuffer = nullptr;
     bool drawSwap = false;
+    uint32_t lineSwaps[6] = {}; // The display swap each visible line was sent out with, since it can change mid-frame
     std::atomic<bool> ready;
     std::mutex mutex;
 

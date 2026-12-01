@@ -102,7 +102,7 @@ bool ConsoleUI::screenShift;
 uint32_t *ConsoleUI::hiResData;
 void *ConsoleUI::hiResTexture;
 void *ConsoleUI::blankHiRes;
-bool ConsoleUI::hiResTop;
+int ConsoleUI::hiResScreens;
 int ConsoleUI::hiResShift;
 uint32_t *ConsoleUI::packedData;
 uint32_t *ConsoleUI::gbaPackedData;
@@ -530,7 +530,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         HB_SET(HB_UI_STAGE, 1);
         HB_TIMER(hbGetFrame);
         uint32_t *hiRes = nullptr;
-        bool top3D = false;
+        int screens3D = 0;
         int shift3D = 0;
         bool alternate = ghost && !compose && !composeGba; // Screens built on the GPU keep their last ones themselves
         uint32_t *out = (alternate && screenFrame == framebuffer) ? &framebuffer[256 * 192 * 4] : framebuffer;
@@ -542,7 +542,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 #else
         uint32_t **takePacked = (compose || composeGba) ? &packed : nullptr;
 #endif
-        bool newFrame = core->gpu.getFrame(out, gbaMode, hiRes3D ? &hiRes : nullptr, &top3D, takePacked, &shift3D);
+        bool newFrame = core->gpu.getFrame(out, gbaMode, hiRes3D ? &hiRes : nullptr, &screens3D, takePacked, &shift3D);
         HB_ADD_US(HB_UI_CONVERT_US, hbConvert);
 #ifdef FRAME_LOG
         FrameLog::uiFrame(newFrame ? core->gpu.lastFrameId : 0);
@@ -620,7 +620,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             if (hiResTexture) destroyHiResTexture(hiResTexture);
             Gpu::freeHiRes3D(hiResData);
             hiResData = hiRes;
-            hiResTop = top3D;
+            hiResScreens = screens3D;
             hiResShift = shift3D;
             hiResTexture = hiRes3D ? createHiResTexture(hiRes) : nullptr;
         }
@@ -709,7 +709,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         HB_SET(HB_UI_STAGE, 3);
         // Build the screens at twice the size once for each new frame
         if (compose && (update || !composed[0] || composedHigh != composeHigh))
-            composeScreens(topTexture, botTexture, hiResTexture, hiResTop, hiResShift, texPacked, composeHigh);
+            composeScreens(topTexture, botTexture, hiResTexture, hiResScreens, hiResShift, texPacked, composeHigh);
         if (composeGba && (update || !composed[0] || composedHigh != composeGbaHigh))
             composeGbaScreen(gbaTexture, gbaTexPacked, composeGbaHigh);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)

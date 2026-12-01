@@ -101,7 +101,7 @@ public:
     static uint32_t *hiResData; // The high-res 3D frame taken from the core
     static void *hiResTexture; // A texture of that frame, or a blank one when there isn't one
     static void *blankHiRes; // A blank texture for screens without high-res 3D, which shows their native 3D
-    static bool hiResTop; // Whether the 3D is on the top screen
+    static int hiResScreens; // The screens the 3D is on: bit 0 for the top, bit 1 for the bottom
     static int hiResShift; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
 
     // When the GPU builds the screens, it also converts the core's packed frames to colors, so the CPU doesn't have to
@@ -113,7 +113,7 @@ public:
     static void *composed[2], *composedLast[2];
     static bool screensComposed; // Whether the screens being drawn are those
     static bool composedHigh; // Whether the last screens built are at twice the size, or else at the DS's
-    static void composeScreens(void *top, void *bottom, void *hiRes, bool hiResTop, int hiResShift, bool packed, bool high);
+    static void composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high);
     static void composeGbaScreen(void *gba, bool packed, bool high);
 
     // With ghosting at native size, frames alternate between two halves of the framebuffer, so the last one is kept as
