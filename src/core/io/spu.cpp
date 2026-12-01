@@ -552,9 +552,11 @@ void Spu::prefetch() {
 
 template <typename T> T Spu::readData(int channel, uint32_t address) {
     // Read channel data from what was fetched ahead, or from memory if it wasn't
+    // An address just before a window wraps the offset around, so it's checked against the count on its own first;
+    // otherwise adding the size wraps it back to a small number with a 32-bit size_t, as on the Wii U
     for (int w = 0; w < 2; w++) {
         uint32_t offset = address - fetchAddress[channel][w];
-        if (offset + sizeof(T) <= fetchCount[channel][w])
+        if (offset < fetchCount[channel][w] && fetchCount[channel][w] - offset >= sizeof(T))
             return readLsb<T>(&fetchData[channel][w][offset]);
     }
     return core->memory.read<T>(1, address);
