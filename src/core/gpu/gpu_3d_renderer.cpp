@@ -63,10 +63,15 @@ void Gpu3DRenderer::finishHardwareFrame() {
     while (hardwareCopyState.load() == 1) spin.pause();
 }
 
-void Gpu3DRenderer::finishSoftwareFrame() {
-    // Wait for the threads to finish every scanline of the frame, which a DS has drawn by V-count 144
-    if (hardwareFrame || !activeThreads) return;
+void Gpu3DRenderer::finishTextureReads() {
+    // Wait for the frame to stop reading textures, which a DS has done by V-count 144: a hardware renderer reads them
+    // all while building the frame, and software threads as they draw each scanline
     SpinWait spin;
+    if (hardwareFrame) {
+        while (hardwareReading.load()) spin.pause();
+        return;
+    }
+    if (!activeThreads) return;
     for (int i = 0; i < (192 << resShift); i++)
         while (ready[i].load() < 3) spin.pause();
 }
@@ -399,6 +404,7 @@ void Gpu3DRenderer::drawScanline(int line) {
             hardwareCopyState.store(0);
             if (resShift && !hardwareCopy)
                 hardwareCopy = core->gpu.newHiRes3D();
+            hardwareReading.store(true);
             hardware->render(this);
             EP_ADD(EP_JOIN3D, join);
             return;

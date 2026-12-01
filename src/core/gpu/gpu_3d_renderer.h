@@ -64,7 +64,7 @@ public:
 
     void drawScanline(int line);
     void finishHardwareFrame();
-    void finishSoftwareFrame();
+    void finishTextureReads();
     uint32_t *getLine(int line);
     uint32_t *getNativeLine(int line, int &shift);
     bool hasFrame() { return (hardwareFrame && hardwareBuffer) || framebuffer; }
@@ -95,6 +95,7 @@ public:
     uint32_t *getHardwareCopy() { return hardwareCopy; }
     void hardwareCopyStarted() { hardwareCopyState.store(1); }
     void hardwareCopyDone() { hardwareCopyState.store(2); }
+    void hardwareReadsDone() { hardwareReading.store(false); }
     uint32_t *takeHardwareCopy();
     uint32_t *reuseHardwareCopy();
     void forgetHardwareRows(int first, int count);
@@ -129,6 +130,7 @@ private:
     uint32_t *hardwareNative = nullptr; // Where it also leaves high-res frames at the DS's resolution, with lines 256 apart
     uint32_t *hardwareCopy = nullptr; // Where a hardware renderer also copies high-res frames for the frontend
     std::atomic<int> hardwareCopyState{0}; // Whether the current frame is being copied there (1) or was (2)
+    std::atomic<bool> hardwareReading{false}; // Whether the hardware renderer is still reading VRAM for the current frame
     uint32_t *lastCopy = nullptr; // The last copy handed over, held while no frame has been drawn since, to hand it again
 
     // Get where a finished scanline is, which can be in the hardware renderer's own buffer

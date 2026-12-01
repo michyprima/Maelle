@@ -546,6 +546,7 @@ void Gpu3DWiiU::run() {
         job = nullptr;
         lock.unlock();
         renderFrame(renderer);
+        renderer->hardwareReadsDone();
         gpu3dFrames = gpu3dFrames + 1;
         HB_INC(HB_GPU_FRAMES);
         busy.store(false);
@@ -734,6 +735,11 @@ GX2Texture *Gpu3DWiiU::lookUpTexture(Gpu3DRenderer *renderer, _Polygon *polygon,
     renderer->decodeTexture(polygon, (uint32_t*)texture->surface.image, texture->surface.pitch);
     HB_ADD_TICKS(HB_GPU_TEX_DECODE_US, hbDecode);
     HB_INC(HB_GPU_TEX_DECODES);
+
+    // If the mappings changed while it was hashed and decoded, the two may have read different data, so make the next
+    // check decode it again rather than keep a decode that might not match its hash
+    if (memory.textureMapChanges != texelChanges || memory.paletteMapChanges != paletteChanges)
+        cached.paletteHash = ~cached.paletteHash;
 
     // Invalidating it adds a GPU command, so that waits until the frame is drawn while holding GX2
     updated.push_back(texture);
@@ -1692,6 +1698,9 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         }
     }
     HB_TIMER(hbPostLoop);
+
+    // Every texture and the rear-plane bitmap have been read, so the emulator can change texture mappings again
+    renderer->hardwareReadsDone();
 
     // Wait for the GPU, but show an error screen if it stops responding, which would otherwise freeze silently
     auto waitForGpu = [&](OSTime submitted) {
