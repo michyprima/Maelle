@@ -57,7 +57,7 @@ public:
     uint32_t frameNumber = 0; // Frames finished, counting ones that weren't queued, to number frames
     uint32_t lastFrameId = 0; // The number of the frame getFrame last gave
     bool frontendGhosting = false; // Whether the caller averages frames itself for ghosting, so getFrame doesn't
-    int frontendUpscale = -1; // Whether getFrame upscales frames, or -1 to do it with high-res 3D or upscaled filtering
+    int frontendUpscale = -1; // Whether getFrame upscales frames, or -1 to do it with high-res 3D
     uint32_t *newHiRes3D();
     static void freeHiRes3D(uint32_t *buffer);
     static uint32_t *shareHiRes3D(uint32_t *buffer);

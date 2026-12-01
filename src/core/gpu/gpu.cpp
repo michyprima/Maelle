@@ -234,7 +234,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
 
     // When the caller takes high-res 3D frames to draw them itself, output native frames with 3D pixels marked
     bool upscale = (frontendUpscale >= 0) ? (frontendUpscale && !hiRes3D) :
-        ((Settings::highRes3D || Settings::screenFilter == 1) && !hiRes3D);
+        (Settings::highRes3D && !hiRes3D);
 
     if (gbaCrop) {
         // Output the frame in RGB8 format, cropped for GBA, or hand over the 15-bit one for a caller that converts it

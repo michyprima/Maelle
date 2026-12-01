@@ -115,13 +115,14 @@ public:
     static bool screensComposed; // Whether the screens being drawn are those
     static bool composedHigh; // Whether the last screens built are at twice the size, or else at the DS's
     static void composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high);
-    static void composeGbaScreen(void *gba, bool packed, bool high);
+    static void composeGbaScreen(void *gba, bool packed);
 
     // With ghosting at native size, frames alternate between two halves of the framebuffer, so the last one is kept as
     // it was, and the GPU averages the two
     static uint32_t *screenFrame; // Where the current frame is
     static uint32_t *lastFrame; // Where the last frame is, or null without ghosting
     static void *drawLastScreen; // The last frame's screen to average with the next one, if any
+    static bool drawSharp; // Whether screens are drawn with the sharp filter, each texel scaled up by a whole number
 
     static int showFpsCounter;
     static int selectLastRom;

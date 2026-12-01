@@ -82,6 +82,8 @@ extern const uint8_t screen_wiiu_gsh[];
 extern const uint8_t screen_packed_wiiu_gsh[];
 extern const uint8_t screen_gba_wiiu_gsh[];
 extern const uint8_t screen_blend_wiiu_gsh[];
+extern const uint8_t screen_sharp_wiiu_gsh[];
+extern const uint8_t screen_sharp_blend_wiiu_gsh[];
 extern const uint8_t migoomba_maelle_gba[], migoomba_maelle_gba_end[];
 
 ScreenLayout gpLayout;
@@ -107,6 +109,8 @@ WHBGfxShaderGroup screenGroup; // Builds high-res screens, from native ones with
 WHBGfxShaderGroup packedGroup; // The same from the core's packed native frames, converting their colors too
 WHBGfxShaderGroup gbaGroup; // Builds the GBA screen from the core's 15-bit frames, converting their colors
 WHBGfxShaderGroup blendGroup; // Draws native screens averaged with the last frame's, for ghosting
+WHBGfxShaderGroup sharpGroup; // Draws screens with the sharp filter
+WHBGfxShaderGroup sharpBlendGroup; // The same averaged with the last frame's, for ghosting
 GX2RBuffer posBuffer, texBuffer, colBuffer;
 GX2Sampler samplers[2];
 
@@ -541,21 +545,39 @@ void ConsoleUI::releaseTexture(void *texture) {
     delete (GX2Texture*)texture;
 }
 
-static void drawQuad(GX2Texture *texture, bool filter, GX2Texture *last = nullptr) {
-    // Draw a texture with the regular shader, or averaged with the last frame's for ghosting if given
-    if (!last) {
+static void sharpValues(float *values, GX2Texture *texture, float tw, float th, float w, float h, int rotation) {
+    // Set the sharp shader's values for a texture drawn from tw by th texels to w by h pixels, turned if rotated: the
+    // texture's size and one over it, where the edges start and end in a texel, half a pixel in, and the whole number
+    // scale, at least 1, so a texel drawn smaller is filtered linearly. Sizes worked out from positions are kept from
+    // rounding down a whole scale
+    if (rotation) std::swap(w, h);
+    float width = texture->surface.width, height = texture->surface.height;
+    float sx = std::max(1.0f, std::floor(w / tw + 0.001f)), sy = std::max(1.0f, std::floor(h / th + 0.001f));
+    float set[] = { width, height, 1 / width, 1 / height, 0.5f / sx, 0.5f / sy, 1 - 0.5f / sx, 1 - 0.5f / sy,
+        sx, sy, 0, 0 };
+    memcpy(values, set, sizeof(set));
+}
+
+static void drawQuad(GX2Texture *texture, bool filter, GX2Texture *last = nullptr, float *sharp = nullptr) {
+    // Draw a texture with the regular shader, or averaged with the last frame's for ghosting if given, with the sharp
+    // shaders if given their values
+    if (!last && !sharp) {
         GX2SetPixelTexture(texture, group.pixelShader->samplerVars[0].location);
         GX2SetPixelSampler(&samplers[filter], group.pixelShader->samplerVars[0].location);
         GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
         return;
     }
-    GX2SetFetchShader(&blendGroup.fetchShader);
-    GX2SetVertexShader(blendGroup.vertexShader);
-    GX2SetPixelShader(blendGroup.pixelShader);
-    GX2SetPixelTexture(texture, blendGroup.pixelShader->samplerVars[0].location);
-    GX2SetPixelSampler(&samplers[filter], blendGroup.pixelShader->samplerVars[0].location);
-    GX2SetPixelTexture(last, blendGroup.pixelShader->samplerVars[1].location);
-    GX2SetPixelSampler(&samplers[filter], blendGroup.pixelShader->samplerVars[1].location);
+    WHBGfxShaderGroup &shaders = sharp ? (last ? sharpBlendGroup : sharpGroup) : blendGroup;
+    GX2SetFetchShader(&shaders.fetchShader);
+    GX2SetVertexShader(shaders.vertexShader);
+    GX2SetPixelShader(shaders.pixelShader);
+    if (sharp) GX2SetPixelUniformReg(0, 12, sharp);
+    GX2SetPixelTexture(texture, shaders.pixelShader->samplerVars[0].location);
+    GX2SetPixelSampler(&samplers[filter], shaders.pixelShader->samplerVars[0].location);
+    if (last) {
+        GX2SetPixelTexture(last, shaders.pixelShader->samplerVars[1].location);
+        GX2SetPixelSampler(&samplers[filter], shaders.pixelShader->samplerVars[1].location);
+    }
     GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
     GX2SetFetchShader(&group.fetchShader);
     GX2SetVertexShader(group.vertexShader);
@@ -566,8 +588,8 @@ static void drawQuad(GX2Texture *texture, bool filter, GX2Texture *last = nullpt
 // ghosting, with their own context state so the TV's isn't changed, and a quad covering them; the GBA screen has its
 // own at its sizes, so filtering at its edges doesn't reach past them
 GX2ContextState *composeState;
-GX2ColorBuffer composeTargets[2][2], nativeTargets[2][2], gbaTargets[2][2];
-GX2Texture composeTextures[2][2], nativeTextures[2][2], gbaTextures[2][2];
+GX2ColorBuffer composeTargets[2][2], nativeTargets[2][2], gbaTargets[2];
+GX2Texture composeTextures[2][2], nativeTextures[2][2], gbaTextures[2];
 int composeCurrent = 0;
 alignas(GX2_VERTEX_BUFFER_ALIGNMENT) float composePositions[] = { -1, 1, 1, 1, 1, -1, -1, -1 };
 alignas(GX2_VERTEX_BUFFER_ALIGNMENT) float composeCoords[] = { 0, 0, 1, 0, 1, 1, 0, 1 };
@@ -609,7 +631,7 @@ static bool initCompose() {
         for (int j = 0; j < 2; j++) {
             if (!initTarget(composeTargets[i][j], composeTextures[i][j], 512, 384) ||
                     !initTarget(nativeTargets[i][j], nativeTextures[i][j], 256, 192) ||
-                    !initTarget(gbaTargets[i][j], gbaTextures[i][j], i ? 480 : 240, i ? 320 : 160))
+                    (i == 0 && !initTarget(gbaTargets[j], gbaTextures[j], 240, 160)))
                 return false;
         }
     }
@@ -662,13 +684,13 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
     WHBGfxBeginRenderTV();
 }
 
-void ConsoleUI::composeGbaScreen(void *gba, bool packed, bool high) {
-    // Build the GBA screen into the next target, at twice the size if high, then set the TV's state up again for
-    // drawing; a packed screen is the core's frame as it is, 256 pixels to a line, which the shader converts
+void ConsoleUI::composeGbaScreen(void *gba, bool packed) {
+    // Build the GBA screen into the next target, then set the TV's state up again for drawing; a packed screen is the
+    // core's frame as it is, 256 pixels to a line, which the shader converts
     WHBGfxShaderGroup &shaders = packed ? gbaGroup : group;
-    int width = high ? 480 : 240, height = high ? 320 : 160;
+    int width = 240, height = 160;
     composeCurrent ^= 1;
-    composedHigh = high;
+    composedHigh = false;
     GX2SetContextState(composeState);
     GX2SetViewport(0, 0, width, height, 0, 1);
     GX2SetScissor(0, 0, width, height);
@@ -683,7 +705,7 @@ void ConsoleUI::composeGbaScreen(void *gba, bool packed, bool high) {
     GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
     GX2SetAttribBuffer(1, sizeof(gbaCoords), 2 * sizeof(float), packed ? gbaCoords : composeCoords);
     GX2SetAttribBuffer(2, sizeof(composeColors), 4 * sizeof(float), composeColors);
-    GX2ColorBuffer &target = gbaTargets[high][composeCurrent];
+    GX2ColorBuffer &target = gbaTargets[composeCurrent];
     GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
     GX2SetPixelTexture((GX2Texture*)gba, shaders.pixelShader->samplerVars[0].location);
     GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[0].location);
@@ -691,7 +713,7 @@ void ConsoleUI::composeGbaScreen(void *gba, bool packed, bool high) {
     GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
         target.surface.image, target.surface.imageSize);
     composedLast[0] = composed[0];
-    composed[0] = &gbaTextures[high][composeCurrent];
+    composed[0] = &gbaTextures[composeCurrent];
     WHBGfxBeginRenderTV();
 }
 
@@ -982,7 +1004,10 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     GX2RSetAttributeBuffer(&posBuffer, 0, posBuffer.elemSize, bufOffset * 2);
     GX2RSetAttributeBuffer(&texBuffer, 1, texBuffer.elemSize, bufOffset);
     GX2RSetAttributeBuffer(&colBuffer, 2, colBuffer.elemSize, bufOffset * 2);
-    drawQuad((GX2Texture*)texture, filter, (GX2Texture*)drawLastScreen);
+    float sharp[12];
+    bool sharpScreen = drawSharp && running && tw >= 240;
+    if (sharpScreen) sharpValues(sharp, (GX2Texture*)texture, tw, th, w, h, rotation);
+    drawQuad((GX2Texture*)texture, filter, (GX2Texture*)drawLastScreen, sharpScreen ? sharp : nullptr);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
     if (lapScreen) gpuLap(HB_UI_GPU_SCREENS_TV_US);
 #endif
@@ -1015,7 +1040,9 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     GX2RSetAttributeBuffer(&posBuffer, 0, posBuffer.elemSize, bufOffset * 2 + 8 * sizeof(float));
     GX2RSetAttributeBuffer(&texBuffer, 1, texBuffer.elemSize, bufOffset);
     GX2RSetAttributeBuffer(&colBuffer, 2, colBuffer.elemSize, bufOffset * 2);
-    drawQuad(tempTexture ? tempTexture : (GX2Texture*)texture, filter, tempLast);
+    GX2Texture *drcTexture = tempTexture ? tempTexture : (GX2Texture*)texture;
+    if (sharpScreen) sharpValues(sharp, drcTexture, tw, th, (x2a - x1a) * 427, (y1a - y2a) * 240, rotation);
+    drawQuad(drcTexture, filter, tempLast, sharpScreen ? sharp : nullptr);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
     if (lapScreen) gpuLap(HB_UI_GPU_SCREENS_DRC_US);
 #endif
@@ -1698,6 +1725,16 @@ int runUi(int, void *) {
     WHBGfxInitShaderAttribute(&blendGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
     WHBGfxInitShaderAttribute(&blendGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
     WHBGfxInitFetchShader(&blendGroup);
+    WHBGfxLoadGFDShaderGroup(&sharpGroup, 0, screen_sharp_wiiu_gsh);
+    WHBGfxInitShaderAttribute(&sharpGroup, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&sharpGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&sharpGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitFetchShader(&sharpGroup);
+    WHBGfxLoadGFDShaderGroup(&sharpBlendGroup, 0, screen_sharp_blend_wiiu_gsh);
+    WHBGfxInitShaderAttribute(&sharpBlendGroup, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&sharpBlendGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&sharpBlendGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitFetchShader(&sharpBlendGroup);
 
     // Make a blank high-res 3D texture for screens without one, so their native 3D shows
     static uint32_t blank = 0;

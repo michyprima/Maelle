@@ -113,6 +113,7 @@ bool ConsoleUI::composedHigh;
 uint32_t *ConsoleUI::screenFrame = ConsoleUI::framebuffer;
 uint32_t *ConsoleUI::lastFrame;
 void *ConsoleUI::drawLastScreen;
+bool ConsoleUI::drawSharp;
 bool ConsoleUI::changed;
 
 std::thread *ConsoleUI::coreThread;
@@ -516,16 +517,13 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 
         // Update the framebuffer and start rendering
         // On Wii U, frames always come at native size, and the GPU builds the DS screens from them, converting their
-        // colors, at twice the size with high-res 3D, drawing it over them, or with the upscaled filter, else at the
-        // DS's size; it builds the cropped GBA screen the same way, at twice the size with the upscaled filter, which
-        // looks like the core's upscaling since it's drawn filtered from there. Ghosting averages frames with the last
-        // ones
+        // colors, at twice the size with high-res 3D, drawing it over them, else at the DS's size; it builds the
+        // cropped GBA screen the same way, at its own size. Ghosting averages frames with the last ones
         bool hiRes3D = Settings::highRes3D && !gbaMode;
         bool compose = !gbaMode;
-        bool composeHigh = Settings::highRes3D || Settings::screenFilter == 1;
-        bool composeGbaHigh = Settings::screenFilter == 1;
+        bool composeHigh = Settings::highRes3D;
 #ifdef FRAME_CAPTURE
-        bool composeGba = gbaMode && composeGbaHigh;
+        bool composeGba = false; // Captures record the GBA frames the CPU converted
 #else
         bool composeGba = gbaMode;
 #endif
@@ -717,8 +715,8 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         // Build the screens at twice the size once for each new frame
         if (compose && (update || !composed[0] || composedHigh != composeHigh))
             composeScreens(topTexture, botTexture, hiResTexture, hiResScreens, hiResShift, texPacked, composeHigh);
-        if (composeGba && (update || !composed[0] || composedHigh != composeGbaHigh))
-            composeGbaScreen(gbaTexture, gbaTexPacked, composeGbaHigh);
+        if (composeGba && (update || !composed[0] || composedHigh))
+            composeGbaScreen(gbaTexture, gbaTexPacked);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
         gpuLap(HB_UI_GPU_COMPOSE_US);
 #endif
@@ -732,13 +730,13 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 #endif
         }
 
+        // The sharp filter is drawn with the linear one, and the screens' texture coordinates moved
+        drawSharp = (Settings::screenFilter == 1);
         if (gbaMode) {
             // Draw the GBA screen, or the one built from it, with the last one for ghosting
-            bool high = composeGba && composedHigh;
             drawLastScreen = composeGba ? (ghost ? composedLast[0] : nullptr) : lastGbaTexture;
-            drawTexture(composeGba ? composed[0] : gbaTexture, 0, 0, (high ? 480 : 240) << shift,
-                (high ? 320 : 160) << shift, layout.topX, layout.topY, layout.topWidth, layout.topHeight,
-                Settings::screenFilter, ScreenLayout::screenRotation);
+            drawTexture(composeGba ? composed[0] : gbaTexture, 0, 0, 240 << shift, 160 << shift, layout.topX,
+                layout.topY, layout.topWidth, layout.topHeight, Settings::screenFilter, ScreenLayout::screenRotation);
             drawLastScreen = nullptr;
         }
         else { // DS mode
@@ -757,6 +755,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             }
             drawLastScreen = nullptr;
         }
+        drawSharp = false;
 
         // Text over the game is placed on the whole display, since only the menus are kept to 16:9
         uint32_t savedHeight = menuHeight, savedTop = menuTop;
@@ -2162,7 +2161,7 @@ void ConsoleUI::settingsMenu() {
         "TV + GamePad (Horizontal)", "TV + GamePad (Vertical)" };
     const std::vector<std::string> sizing = { "Even", "Enlarge Top", "Enlarge Bottom", "Lean Top", "Lean Bottom" };
     const std::vector<std::string> gap = { "None", "Quarter", "Half", "Full" };
-    const std::vector<std::string> filter = { "Nearest", "Upscaled", "Linear" };
+    const std::vector<std::string> filter = { "Nearest", "Sharp", "Linear" };
     const std::vector<std::string> aspect = { "Default", "16:10", "16:9", "18:9" };
     std::vector<std::string> frame = { "Off" };
     frame.insert(frame.end(), ScreenFrame::colorNames, ScreenFrame::colorNames + ScreenFrame::COLOR_COUNT);
