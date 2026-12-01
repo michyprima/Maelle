@@ -49,4 +49,6 @@ private:
 
     uint16_t tmCntL[4] = {};
     uint16_t tmCntH[4] = {};
+
+    uint16_t counter(int timer);
 };

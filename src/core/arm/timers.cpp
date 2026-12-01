@@ -83,7 +83,7 @@ void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value) {
     // Update the current timer value if it's running on the scheduler
     bool dirty = false;
     if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(value & BIT(2))))
-        timers[timer] = 0x10000 - ((endCycles[timer] - core->globalCycles) >> shifts[timer]);
+        timers[timer] = counter(timer);
 
     // Update the timer shift if the prescaler setting was changed
     // The prescaler allows timers to tick at frequencies of f/1, f/64, f/256, or f/1024 (when not in count-up mode)
@@ -115,6 +115,15 @@ void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value) {
 uint16_t Timers::readTmCntL(int timer) {
     // Read the current timer value, updating it if it's running on the scheduler
     if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2))))
-        timers[timer] = 0x10000 - ((endCycles[timer] - core->globalCycles) >> shifts[timer]);
+        timers[timer] = counter(timer);
     return timers[timer];
+}
+
+uint16_t Timers::counter(int timer) {
+    // Work out a running timer's counter from the cycles left until it overflows, counting a tick that has started
+    // but not finished as still to come; rounding down would show the counter as 0 for up to a tick before the overflow
+    // sets its IRQ flag, which the SDK's tick count reads as the overflow not having happened, putting the time back
+    // 65536 ticks, so alarms set then fire late, like the one Phantom Hourglass's echo is processed on
+    uint32_t left = endCycles[timer] - core->globalCycles;
+    return 0x10000 - ((left + (1 << shifts[timer]) - 1) >> shifts[timer]);
 }
