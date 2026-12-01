@@ -406,17 +406,26 @@ namespace ScreenFrame {
 
         // Place the hinge at the edge of a display with one screen, or between stacked screens
         // Screens side by side are too far apart for one, since a real system doesn't open that way
+        // The hinge is made thinner where there isn't room for it between the borders around the screens, as the screen
+        // layout leaves at least room for it at its thinnest, so the borders never cover it
+        // Screens that meet, which the layout only does when they fill the display, keep it whole behind them
         bool hasHinge = true;
-        float hinge = 0;
+        float hinge = 0, border = 10 * s;
+        auto fit = [&](float room, int borders) {
+            if (room > 1) t = std::min(t, std::max(0.0f, room - border * borders) / 2);
+        };
         if (count == 1) {
+            fit(screens[0].bottom ? screens[0].y : height - (screens[0].y + screens[0].height), 1);
             hinge = screens[0].bottom ? t : height - t;
         }
         else {
             const Screen &a = screens[0], &b = screens[1];
             hasHinge = (a.y + a.height <= b.y + 1 || b.y + b.height <= a.y + 1);
             const Screen &upper = (a.y < b.y) ? a : b, &lower = (a.y < b.y) ? b : a;
+            if (hasHinge) fit(lower.y - (upper.y + upper.height), 2);
             hinge = (upper.y + upper.height + lower.y) / 2;
         }
+        hasHinge = hasHinge && t >= 8 * s;
 
         // Find the room beside each screen, up to the display's edge or the other screen
         float leftRooms[2], rightRooms[2], hingeLeft = width, hingeRight = width;
@@ -435,12 +444,12 @@ namespace ScreenFrame {
             hingeRight = std::min(hingeRight, width - (screens[i].x + screens[i].width));
         }
         // The lights and the icons above them are the same size, small enough for the hinge, the room beside the
-        // screens, and the room above the hinge beside the top screen
+        // screens, and the room above the hinge beside the top screen, which only has to fit the icons
         float lightU = std::min(hingeLeft / 160, 1.3f * s);
         for (int i = 0; i < count; i++) {
             if (screens[i].bottom || !hasHinge) continue;
             float span = (screens[i].y + screens[i].height / 2 < hinge) ? (hinge - t) : (height - hinge - t);
-            lightU = std::min(lightU, std::min(leftRooms[i] / 160, span / 288));
+            lightU = std::min(lightU, std::min(leftRooms[i] / 160, span / 40));
         }
         if (patches) std::fill(patches, patches + LIGHT_COUNT, LightPatch());
         if (hasHinge) drawHinge(canvas, palette, hinge, t, s, hingeLeft, hingeRight, lightU, lights, patches);
@@ -458,11 +467,17 @@ namespace ScreenFrame {
             float span = y1 - y0, leftRoom = leftRooms[i], rightRoom = rightRooms[i];
             float leftStart = screen.x - leftRoom, rightStart = screen.x + screen.width;
             float leftU = std::min(leftRoom / 160, span / 288), rightU = std::min(rightRoom / 160, span / 288);
-            bool left = (leftRoom >= 60 * s), right = (rightRoom >= 60 * s);
+            // The speakers and pads are left out where they'd be smaller than their full size, or with the screens side
+            // by side, where they'd look like stray marks, though the icons above the hinge's lights still go beside
+            // the screen
+            bool parts = (count == 1 || hasHinge);
+            bool left = (leftRoom >= 60 * s), right = (parts && rightRoom >= 60 * s && rightU >= s);
             float slot = screen.y + screen.height * 0.78f;
             if (left) {
-                drawSpeaker(canvas, leftStart + leftRoom / 2, slot, leftU);
-                drawPad(canvas, base, leftStart + leftRoom / 2, y0 + 30 * leftU, leftU);
+                if (parts && leftU >= s) {
+                    drawSpeaker(canvas, leftStart + leftRoom / 2, slot, leftU);
+                    drawPad(canvas, base, leftStart + leftRoom / 2, y0 + 30 * leftU, leftU);
+                }
                 if (hasHinge) drawStatusIcons(canvas, ink, hingeLeft * 0.28f, y1 - 13 * lightU, lightU,
                     lightGap(hingeLeft, lightU));
             }

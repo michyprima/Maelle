@@ -46,7 +46,16 @@ public:
     int topWidth = 0, botWidth = 0;
     int topHeight = 0, botHeight = 0;
 
+    // Set by frontends while a screen frame is drawn on this display, so its hinge and camera show; stacked screens are
+    // kept apart, and a single screen off the display's bottom edge, or its top edge when it's the bottom screen, by at
+    // least the hinge at its thinnest and the borders around the screens
+    bool frameHinge = false;
+    bool singleIsBottom = false;
+
     static void addSettings();
+    int hingeReserve(bool single = false);
+    int hingeRoom(bool single = false);
+    int hingeKeep(int extra);
     void update(int winWidth, int winHeight, bool gbaMode, bool splitScreens = false);
 
     int getTouchX(int x, int y);

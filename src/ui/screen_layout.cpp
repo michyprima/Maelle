@@ -18,6 +18,8 @@
     along with Maelle. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+
 #include "screen_layout.h"
 #include "../core/defines.h"
 #include "../core/settings.h"
@@ -49,6 +51,36 @@ void ScreenLayout::addSettings() {
     Settings::add(layoutSettings);
 }
 
+int ScreenLayout::hingeReserve(bool single) {
+    // Give the space the screens always leave for a frame's hinge, even if it makes them smaller, which is the hinge at
+    // its thinnest and the borders the frame draws around the screens beside it
+    // A single screen without integer scaling, or even screens without a gap or integer scaling, fill the window as
+    // without a frame, with the hinge behind them
+    if (!frameHinge || (!integerScale && (single || (!screenSizing && !screenGap)))) return 0;
+    return int((single ? 32 + 10 : 32 + 20) * winHeight / 720.0f + 0.5f);
+}
+
+int ScreenLayout::hingeRoom(bool single) {
+    // Give the space to keep for a frame's hinge, as the gap between stacked screens, or the part of the window a
+    // single screen is centered outside of
+    // Screens are centered in their spaces beside the hinge if the window has room left over for the whole hinge and
+    // the borders the frame draws around them, and otherwise keep what's always left for it, where it's drawn thinner
+    if (!frameHinge || !hingeReserve(single)) return 0;
+    float s = winHeight / 720.0f;
+    int extra = winHeight - topHeight - (single ? 0 : botHeight), least = hingeReserve(single);
+    if (extra < least) return std::max(0, extra);
+    if (single) return (extra >= (52 + 20) * s) ? int(52 * s + 0.5f) : least;
+    if (extra < (52 + 40) * s) return least;
+    return int((52 * s + extra) / 2 + 0.5f);
+}
+
+int ScreenLayout::hingeKeep(int extra) {
+    // Give the distance to keep a screen pushed toward a frame's hinge from the window's edge, which is the hinge and
+    // the border the frame draws around the screen, or less with the border over the hinge's edge if there isn't room
+    if (!frameHinge || !hingeReserve(true)) return 0;
+    return std::max(0, std::min(extra, int(62 * winHeight / 720.0f + 0.5f)));
+}
+
 void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitScreens) {
     // Update the window dimensions
     this->winWidth = winWidth;
@@ -75,10 +107,11 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
         if (winWidth < minWidth) winWidth = minWidth;
         if (winHeight < minHeight) winHeight = minHeight;
 
-        // Scale the screen to the size of the window
+        // Scale the screen to the size of the window, less what's always left for a frame's hinge
+        int fitHeight = winHeight - hingeReserve(true);
         float baseRatio = (float)width / height;
-        float screenRatio = (float)winWidth / winHeight;
-        float scale = ((baseRatio > screenRatio) ? ((float)winWidth / width) : ((float)winHeight / height));
+        float screenRatio = (float)winWidth / fitHeight;
+        float scale = ((baseRatio > screenRatio) ? ((float)winWidth / width) : ((float)fitHeight / height));
         if (integerScale) scale = (int)scale;
 
         // Calculate the dimensions of the screen
@@ -93,13 +126,15 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
         else // Center, Top, Bottom
             topX = botX = (winWidth - topWidth) / 2;
 
-        // Position the screen vertically
+        // Position the screen vertically, off a frame's hinge if it fits beside it
+        // At the top or bottom, it's against the window's edge or kept its border away from the hinge
+        int hinge = hingeRoom(true), start = singleIsBottom ? hinge : 0, keep = hingeKeep(winHeight - topHeight);
         if (screenPosition == 1) // Top
-            topY = botY = 0;
+            topY = botY = singleIsBottom ? keep : 0;
         else if (screenPosition == 2) // Bottom
-            topY = botY = winHeight - topHeight;
+            topY = botY = winHeight - topHeight - (singleIsBottom ? 0 : keep);
         else // Center, Left, Right
-            topY = botY = (winHeight - topHeight) / 2;
+            topY = botY = start + (winHeight - hinge - topHeight) / 2;
     }
     else { // Dual screens
         // Determine the screen arrangement based on the current settings
@@ -118,39 +153,50 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
         // If gap is enabled, each screen is given half of the gap as extra weight for scaling
         // This results in a gap that is scaled with the screens, and averages if the screens are different scales
         if (vertical) {
-            // Add the extra gap weight if enabled
-            if (screenGap) height += gap / 2;
+            // With a frame's hinge between the screens, a screen gap narrower than it is left out, so the hinge sets
+            // the gap instead
+            bool withGap = screenGap;
+            while (true) {
+                // Add the extra gap weight if enabled
+                if (withGap) height += gap / 2;
 
-            // Set the minimum dimensions for the layout
-            minWidth = width;
-            minHeight = height * 2;
-            if (winWidth < minWidth) winWidth = minWidth;
-            if (winHeight < minHeight) winHeight = minHeight;
+                // Set the minimum dimensions for the layout
+                minWidth = width;
+                minHeight = height * 2;
+                if (winWidth < minWidth) winWidth = minWidth;
+                if (winHeight < minHeight) winHeight = minHeight;
 
-            if (screenSizing == 0) { // Even
-                // Scale both screens to the size of the window
-                float baseRatio = (float)width / (height * 2);
-                float screenRatio = (float)winWidth / winHeight;
-                largeScale = ((baseRatio > screenRatio) ? ((float)winWidth / width) : ((float)winHeight / (height * 2)));
-                if (integerScale) largeScale = (int)largeScale;
-                smallScale = largeScale;
+                // Leave out what's always left for a frame's hinge when there's no screen gap
+                int fitHeight = winHeight - (withGap ? 0 : hingeReserve());
+
+                if (screenSizing == 0) { // Even
+                    // Scale both screens to the size of the window
+                    float baseRatio = (float)width / (height * 2);
+                    float screenRatio = (float)winWidth / fitHeight;
+                    largeScale = ((baseRatio > screenRatio) ? ((float)winWidth / width) : ((float)fitHeight / (height * 2)));
+                    if (integerScale) largeScale = (int)largeScale;
+                    smallScale = largeScale;
+                }
+                else { // Enlarge Top/Bottom
+                    float baseRatio = (float)width / height;
+
+                    // Scale the large screen to the size of the window minus room for the smaller screen
+                    float largeRatio = (float)winWidth / (fitHeight - height);
+                    largeScale = ((baseRatio > largeRatio) ? ((float)winWidth / width) : ((float)(fitHeight - height) / height));
+                    if (integerScale) largeScale = (int)largeScale;
+
+                    // Scale the small screen to the remaining window space
+                    float smallRatio = (float)winWidth / (fitHeight - largeScale * height);
+                    smallScale = ((baseRatio > smallRatio) ? ((float)winWidth / width) : ((float)(fitHeight - largeScale * height) / height));
+                    if (integerScale) smallScale = (int)smallScale;
+                }
+
+                // Remove the extra gap weight for the next calculations
+                if (withGap) height -= gap / 2;
+
+                if (!withGap || !hingeReserve() || (largeScale + smallScale) * gap / 2 >= hingeReserve()) break;
+                withGap = false;
             }
-            else { // Enlarge Top/Bottom
-                float baseRatio = (float)width / height;
-
-                // Scale the large screen to the size of the window minus room for the smaller screen
-                float largeRatio = (float)winWidth / (winHeight - height);
-                largeScale = ((baseRatio > largeRatio) ? ((float)winWidth / width) : ((float)(winHeight - height) / height));
-                if (integerScale) largeScale = (int)largeScale;
-
-                // Scale the small screen to the remaining window space
-                float smallRatio = (float)winWidth / (winHeight - largeScale * height);
-                smallScale = ((baseRatio > smallRatio) ? ((float)winWidth / width) : ((float)(winHeight - largeScale * height) / height));
-                if (integerScale) smallScale = (int)smallScale;
-            }
-
-            // Remove the extra gap weight for the next calculations
-            if (screenGap) height -= gap / 2;
         }
         else { // Horizontal
             // Add the extra gap weight if enabled
@@ -223,10 +269,15 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
                 botY = (winHeight - botHeight - topHeight) / 2;
                 topY = botY + botHeight;
 
-                // Add the gap between the screens if enabled
-                if (screenGap) {
+                // Add the gap between the screens if enabled, or the room for a frame's hinge if that's more
+                int room = hingeRoom();
+                if (screenGap && room <= (largeScale * gap + smallScale * gap) / 2) {
                     botY -= (largeScale * gap + smallScale * gap) / 4;
                     topY += (largeScale * gap + smallScale * gap) / 4;
+                }
+                else {
+                    botY -= room / 2;
+                    topY += room - room / 2;
                 }
 
                 // Position the screen vertically
@@ -243,10 +294,15 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
                 topY = (winHeight - topHeight - botHeight) / 2;
                 botY = topY + topHeight;
 
-                // Add the gap between the screens if enabled
-                if (screenGap) {
+                // Add the gap between the screens if enabled, or the room for a frame's hinge if that's more
+                int room = hingeRoom();
+                if (screenGap && room <= (largeScale * gap + smallScale * gap) / 2) {
                     topY -= (largeScale * gap + smallScale * gap) / 4;
                     botY += (largeScale * gap + smallScale * gap) / 4;
+                }
+                else {
+                    topY -= room / 2;
+                    botY += room - room / 2;
                 }
 
                 // Position the screen vertically

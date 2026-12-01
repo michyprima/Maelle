@@ -500,9 +500,16 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 
         // Update the screen layout if it changed
         if (changed) {
+            // Leave room for the frames' hinges, which go on the side of a single screen away from the other one, like
+            // updateFrames places them
+            layout.frameHinge = (frameColor != 0);
+            layout.singleIsBottom = !gbaMode && ScreenLayout::screenSizing == 2;
             layout.update(uiWidth, uiHeight, gbaMode);
-            if (touchLayout)
+            if (touchLayout) {
+                touchLayout->frameHinge = (frameColor != 0);
+                touchLayout->singleIsBottom = gbaMode || ScreenLayout::screenSizing != 2;
                 touchLayout->update(touchLayout->winWidth, touchLayout->winHeight, gbaMode);
+            }
             if (touchLayout) updateFrames(touchLayout);
             changed = false;
         }
