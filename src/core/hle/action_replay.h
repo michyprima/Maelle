@@ -31,6 +31,8 @@ struct ARCheat {
     std::vector<uint32_t> code;
     std::vector<std::string> notes; // Other lines in the file, like what the cheat does
     bool enabled = false;
+
+    void setOnlyOne(const std::string &category);
 };
 
 class ActionReplay {
@@ -43,6 +45,7 @@ public:
 
     bool loadCheats();
     bool saveCheats();
+    void enableCheat(size_t index);
     void applyCheats();
 
 private:

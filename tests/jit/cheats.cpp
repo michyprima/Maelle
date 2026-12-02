@@ -70,6 +70,23 @@ int main(int argc, char **argv) {
     OK(c->actionReplay.saveCheats());
     { std::ifstream file(path); std::stringstream text; text << file.rdbuf(); OK(text.str() == noted); }
 
+    // Turning on a cheat marked for only one from its category turns off the category's others, and nothing else, also
+    // once the marks are saved and loaded, and marking one twice does nothing
+    std::vector<ARCheat> &list = load("[A]+\n\n[B]-\n\n[C]+\n\n[D]+\n\n[E]-\n");
+    list[0].setOnlyOne("Items "); list[1].setOnlyOne("Items "); list[1].setOnlyOne("Items"); list[2].setOnlyOne("Items 2");
+    OK(list[1].notes.size() == 1);
+    for (int i = 0; i < 2; i++) {
+        auto on = [&](const char *names) {
+            std::string result;
+            for (ARCheat &cheat : list) if (cheat.enabled) result += cheat.name;
+            return result == names;
+        };
+        c->actionReplay.enableCheat(1); OK(on(i ? "BCDE" : "BCD"));
+        c->actionReplay.enableCheat(0); OK(on(i ? "ACDE" : "ACD"));
+        c->actionReplay.enableCheat(4); OK(on("ACDE"));
+        OK(c->actionReplay.saveCheats() && c->actionReplay.loadCheats() && list.size() == 5);
+    }
+
     // Writes, and a disabled cheat
     code("02300000 12345678\n12300004 0000ABCD\n22300008 000000EF\n");
     OK(rd(0) == 0x12345678 && rd(4) == 0xABCD && rd(8) == 0xEF);

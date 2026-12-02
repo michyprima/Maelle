@@ -2957,8 +2957,9 @@ void ConsoleUI::cheatMenu() {
             replay.cheats.erase(replay.cheats.begin() + index);
         }
         else if (pressed & defaultKeys[INPUT_A]) {
-            // Turn the cheat on or off
-            cheat.enabled = !cheat.enabled;
+            // Turn the cheat on or off, which can turn off others from its category
+            if (cheat.enabled) cheat.enabled = false;
+            else replay.enableCheat(index);
         }
         else {
             continue;
@@ -3054,20 +3055,21 @@ void ConsoleUI::cheatDatabaseMenu() {
                     replay.cheats.erase(added);
                 }
                 else {
-                    // Turn off the category's other cheats if only one should be on
-                    if (category >= 0 && database.categories[category].single) {
-                        for (const DatabaseCheat &cheat : database.cheats) {
-                            if (cheat.category != category) continue;
-                            auto other = find(cheat);
-                            if (other != replay.cheats.end()) other->enabled = false;
-                        }
-                    }
                     ARCheat cheat;
                     cheat.name = fullName(chosen);
                     cheat.code = chosen.code;
-                    cheat.enabled = true;
                     if (!chosen.note.empty()) cheat.notes.push_back("# " + chosen.note);
                     replay.cheats.push_back(cheat);
+
+                    // Mark the category's cheats if only one should be on, with any added before they were marked
+                    if (category >= 0 && database.categories[category].single) {
+                        for (const DatabaseCheat &other : database.cheats) {
+                            if (other.category != category) continue;
+                            auto marked = find(other);
+                            if (marked != replay.cheats.end()) marked->setOnlyOne(database.categories[category].name);
+                        }
+                    }
+                    replay.enableCheat(replay.cheats.size() - 1);
                 }
                 if (!replay.saveCheats())
                     message("Error", "The cheats couldn't be saved. The SD card might be full.");

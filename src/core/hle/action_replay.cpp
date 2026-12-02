@@ -22,6 +22,17 @@
 #include "../core.h"
 #include "../file_lock.h"
 
+// Starts a note in cheats from a category that should only have one on at a time, followed by the category's name
+static const std::string onlyOneNote = "# Only one on: ";
+
+void ARCheat::setOnlyOne(const std::string &category) {
+    // Add the note if it's missing, without spaces at the end since loading drops them
+    std::string note = onlyOneNote + category;
+    note.erase(note.find_last_not_of(" \t\r\n") + 1);
+    if (std::find(notes.begin(), notes.end(), note) == notes.end())
+        notes.push_back(note);
+}
+
 void ActionReplay::setPath(std::string path) {
     // Set the cheat path
     this->path = path;
@@ -121,6 +132,18 @@ bool ActionReplay::saveCheats() {
     mutex.unlock();
     bool failed = ferror(file);
     return fclose(file) == 0 && !failed;
+}
+
+void ActionReplay::enableCheat(size_t index) {
+    // Turn on a cheat, and turn off the others from its category if only one should be on
+    std::lock_guard<std::mutex> guard(mutex);
+    for (const std::string &note : cheats[index].notes) {
+        if (note.compare(0, onlyOneNote.size(), onlyOneNote)) continue;
+        for (ARCheat &cheat : cheats)
+            if (std::find(cheat.notes.begin(), cheat.notes.end(), note) != cheat.notes.end())
+                cheat.enabled = false;
+    }
+    cheats[index].enabled = true;
 }
 
 void ActionReplay::applyCheats() {
