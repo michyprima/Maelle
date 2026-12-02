@@ -63,6 +63,13 @@ static bool readLine(FILE *file, std::string &line) {
     return !line.empty();
 }
 
+static void writeText(FILE *file, const std::vector<std::string> &lines) {
+    // Write lines outside cheats, with an empty one after them
+    for (const std::string &line : lines)
+        fprintf(file, "%s\n", line.c_str());
+    if (!lines.empty()) fprintf(file, "\n");
+}
+
 bool ActionReplay::loadCheats() {
     // Attempt to open the cheat file, keeping other file access out until it's closed
     std::lock_guard<FileLock> guard(fileLock());
@@ -72,6 +79,7 @@ bool ActionReplay::loadCheats() {
 
     // Reload cheats from the file, ignoring line endings so files written on Windows work too
     cheats.clear();
+    before.clear();
     bool inCheat = false;
     std::string line;
     while (readLine(file, line)) {
@@ -89,11 +97,15 @@ bool ActionReplay::loadCheats() {
             cheat.name = line.substr(1, line.rfind(']') - 1);
             LOG_INFO("Loaded cheat: %s (%s)\n", cheat.name.c_str(), cheat.enabled ? "enabled" : "disabled");
         }
-        else if (line.empty()) {
+        else if (inCheat && line.empty()) {
             // End the cheat's code at an empty line
             inCheat = false;
         }
-        else if (inCheat) {
+        else if (!inCheat) {
+            // Keep lines outside cheats, only to write them back
+            (cheats.empty() ? before : cheats.back().after).push_back(line);
+        }
+        else {
             // Load a line of the cheat's code, which starts with 8 hex digits, or keep anything else as a note
             unsigned int first, second;
             if (line.find_first_not_of("0123456789ABCDEFabcdef") < 8 || sscanf(line.c_str(), "%8x %8x", &first, &second) != 2) {
@@ -104,6 +116,13 @@ bool ActionReplay::loadCheats() {
             cheats.back().code.push_back(second);
         }
     }
+
+    // Drop empty lines at the end of text outside cheats, since saving adds one
+    auto trim = [](std::vector<std::string> &lines) {
+        while (!lines.empty() && lines.back().empty()) lines.pop_back();
+    };
+    trim(before);
+    for (ARCheat &cheat : cheats) trim(cheat.after);
 
     // Close the file after reading it
     mutex.unlock();
@@ -118,7 +137,8 @@ bool ActionReplay::saveCheats() {
     if (!file) return false;
     mutex.lock();
 
-    // Write cheats back to the file
+    // Write cheats back to the file, with the text around them
+    writeText(file, before);
     for (uint32_t i = 0; i < cheats.size(); i++) {
         fprintf(file, "[%s]%c\n", cheats[i].name.c_str(), cheats[i].enabled ? '+' : '-');
         for (const std::string &note : cheats[i].notes)
@@ -126,6 +146,7 @@ bool ActionReplay::saveCheats() {
         for (uint32_t j = 0; j < cheats[i].code.size(); j += 2)
             fprintf(file, "%08X %08X\n", cheats[i].code[j], cheats[i].code[j + 1]);
         fprintf(file, "\n");
+        writeText(file, cheats[i].after);
     }
 
     // Close the file after writing it, which can fail too if the SD card is full
@@ -144,6 +165,16 @@ void ActionReplay::enableCheat(size_t index) {
                 cheat.enabled = false;
     }
     cheats[index].enabled = true;
+}
+
+void ActionReplay::removeCheat(size_t index) {
+    // Remove a cheat, but keep the text after it, which can be about the next ones
+    std::lock_guard<std::mutex> guard(mutex);
+    std::vector<std::string> &text = index ? cheats[index - 1].after : before;
+    const std::vector<std::string> &after = cheats[index].after;
+    if (!text.empty() && !after.empty()) text.push_back("");
+    text.insert(text.end(), after.begin(), after.end());
+    cheats.erase(cheats.begin() + index);
 }
 
 void ActionReplay::applyCheats() {

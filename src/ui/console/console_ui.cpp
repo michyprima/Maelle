@@ -2966,7 +2966,7 @@ void ConsoleUI::cheatMenu() {
             // Delete the cheat if confirmed
             if (!message("Delete Cheat", wrapText("Do you want to delete this cheat?\n\n" + cheat.name), 1))
                 continue;
-            replay.cheats.erase(replay.cheats.begin() + index);
+            replay.removeCheat(index);
         }
         else if (pressed & defaultKeys[INPUT_A]) {
             // Turn the cheat on or off, which can turn off others from its category
@@ -3064,7 +3064,7 @@ void ConsoleUI::cheatDatabaseMenu() {
                 const DatabaseCheat &chosen = database.cheats[entry.cheat];
                 auto added = find(chosen);
                 if (added != replay.cheats.end()) {
-                    replay.cheats.erase(added);
+                    replay.removeCheat(added - replay.cheats.begin());
                 }
                 else {
                     ARCheat cheat;

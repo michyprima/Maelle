@@ -70,6 +70,21 @@ int main(int argc, char **argv) {
     OK(c->actionReplay.saveCheats());
     { std::ifstream file(path); std::stringstream text; text << file.rdbuf(); OK(text.str() == noted); }
 
+    // Text outside cheats is kept when saving, never run as code, and stays when the cheat before it is removed
+    auto saved = [&]() {
+        OK(c->actionReplay.saveCheats());
+        std::ifstream file(path); std::stringstream text; text << file.rdbuf();
+        return text.str();
+    };
+    const std::string top = "# Top\n\n# More\n\n", one = "[One]+\n02300000 0000270F\n\n", mid = "02300004 00000001\n\n\n# Mid\n\n";
+    const std::string two = "[Two]-\n02300008 00000001\n\n", end = "# End\n\n", around = top + one + mid + two + end;
+    load(around); OK(c->actionReplay.cheats.size() == 2 && c->actionReplay.cheats[0].code.size() == 2); OK(saved() == around);
+    load(around); OK(saved() == around);
+    c->actionReplay.removeCheat(1); OK(saved() == top + one + mid + end);
+    c->actionReplay.removeCheat(0); OK(saved() == top + mid + end);
+    load(top); OK(c->actionReplay.cheats.empty()); OK(saved() == top);
+    load("\n\n" + one + "\n\n" + two); OK(saved() == one + two);
+
     // Turning on a cheat marked for only one from its category turns off the category's others, and nothing else, also
     // once the marks are saved and loaded, and marking one twice does nothing
     std::vector<ARCheat> &list = load("[A]+\n\n[B]-\n\n[C]+\n\n[D]+\n\n[E]-\n");

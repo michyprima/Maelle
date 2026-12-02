@@ -30,6 +30,7 @@ struct ARCheat {
     std::string name;
     std::vector<uint32_t> code;
     std::vector<std::string> notes; // Other lines in the file, like what the cheat does
+    std::vector<std::string> after; // Lines after the empty one that ends it, which aren't part of any cheat
     bool enabled = false;
 
     void setOnlyOne(const std::string &category);
@@ -46,6 +47,7 @@ public:
     bool loadCheats();
     bool saveCheats();
     void enableCheat(size_t index);
+    void removeCheat(size_t index);
     void applyCheats();
 
 private:
@@ -53,6 +55,7 @@ private:
     std::mutex mutex;
     std::string path;
     int fd = -1;
+    std::vector<std::string> before; // Lines before the first cheat in the file
     uint32_t counter = 0; // Frames counted for C5 codes
 
     FILE *openFile(const char *mode);
