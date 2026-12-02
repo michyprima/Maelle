@@ -2258,6 +2258,7 @@ void ConsoleUI::settingsMenu() {
     const std::vector<std::string> toggle = { "Off", "On" };
     const std::vector<std::string> theme = { "Dark", "Light" };
     const std::vector<std::string> selectLast = { "Off", "Only on First Start", "On" };
+    const std::vector<std::string> saveLocation = { "Next to ROM", "Saves Folder" };
     const std::vector<std::string> frames = { "None", "1 Frame", "2 Frames", "3 Frames", "4 Frames", "5 Frames" };
     const std::vector<std::string> threads = { "Disabled", "1 Thread", "2 Threads" };
     const std::vector<std::string> position = { "Center", "Top", "Bottom", "Left", "Right" };
@@ -2436,6 +2437,7 @@ void ConsoleUI::settingsMenu() {
             add("Menu Theme", menuTheme, theme);
             add("Show FPS Counter", showFpsCounter, toggle);
             add("Select Last ROM", selectLastRom, selectLast);
+            add("Save Location", Settings::savesFolder, saveLocation);
             syncIndex = settings.size();
             settings.push_back(MenuItem("Sync Saves with DSi"));
             values.push_back({ nullptr, 0 });
@@ -2483,7 +2485,17 @@ void ConsoleUI::settingsMenu() {
             // Change the chosen setting to its next value, or let a tap pick from a list when there are more than two;
             // the menu leaves touch mode on only when a tap chose the item
             int *value = values[index].first;
-            if (value && touchMode && values[index].second > 2) {
+            if (value == &Settings::savesFolder) {
+                // Saves aren't moved, so warn each time that the ones in the other place won't be loaded
+                const std::string folder = "the saves folder (sd:/wiiu/apps/maelle/saves)";
+                if (message("Save Location", wrapText("Saves will be kept " + (*value ? "next to each ROM" :
+                    "in " + folder) + ".\n\nExisting saves in " + (*value ? folder : "the ROMs' folders") +
+                    " won't be loaded, and games without a save in the new place will start without one. Nothing is "
+                    "moved or deleted: to keep your progress, move the save files yourself.\n\n"
+                    "Do you want to change it?"), 1))
+                    *value = !*value;
+            }
+            else if (value && touchMode && values[index].second > 2) {
                 const std::vector<std::string> &choices = *choiceLists[index];
                 std::vector<MenuItem> items;
                 for (int i = 0; i < (int)choices.size(); i++)
@@ -3628,7 +3640,8 @@ bool ConsoleUI::createCore() {
     // Remember the settings that only take effect now, to say when changing them waits for a restart
     startSettings = { { &Settings::dsiMode, "DSi Mode" }, { &Settings::directBoot, "Direct Boot" },
         { &Settings::jit, "JIT" }, { &Settings::romInRam, "Keep ROM in RAM" }, { &gameLanguage, "Game Language" },
-        { &Settings::slot2Device, "Accessory" }, { &Settings::wifi, "Wi-Fi" } };
+        { &Settings::slot2Device, "Accessory" }, { &Settings::wifi, "Wi-Fi" },
+        { &Settings::savesFolder, "Save Location" } };
     startValues.clear();
     for (auto &setting : startSettings)
         startValues.push_back(*setting.first);

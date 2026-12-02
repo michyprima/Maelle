@@ -31,7 +31,7 @@ It's licensed under the GPL version 3, like NooDS.
 
 #### DSi
 - The DSi menu starts, and launches DS cartridges and DSi titles
-- DSiWare `.nds` files boot directly, with their saves kept next to them
+- DSiWare `.nds` files boot directly, with their saves kept next to them or in the saves folder
 - DSi-only titles start in DSi mode, whatever the settings
 - DSP, with Nintendo's sound programs reimplemented in C++ after melonDS (and Teakra for any others), so DSi Sound
   plays and records, AAC files included
@@ -80,6 +80,7 @@ It's licensed under the GPL version 3, like NooDS.
   pressing both together when remapping it
 - File browser: set a default folder (Y), open a ROM's launch options (−) to run it with a chosen save type, and find the
   last ROM played already selected (can be turned off)
+- Save Location setting, to keep saves next to the ROMs or in one folder
 - Any number of save states for each game, listed newest first with a picture, besides Quick Save and Quick Restore,
   which keep a single one, with optional hotkeys
 - Cheats screen in the pause menu for DS games, to turn Action Replay codes on and off while playing and add them from a
@@ -118,6 +119,10 @@ When reporting a bug, include the game's name and the ROM's hash (SHA-1 or MD5),
 
 ### Usage
 Put `maelle.wuhb` in `sd:/wiiu/apps/` on your SD card. Settings, states and cheats are kept in `sd:/wiiu/apps/maelle/`, and saves next to the ROM.
+
+Saves can be kept in `sd:/wiiu/apps/maelle/saves/` instead, with Settings > Maelle > Save Location. Changing it doesn't move
+existing saves, and ones in the other place aren't loaded, so move the save files yourself to keep your progress: `.sav`,
+or `.pub`, `.prv` and `.bnr` for DSiWare. ROMs with the same file name share a save there.
 
 Maelle used to be called NooDS U. If `sd:/wiiu/apps/noodsu/` is there, the first start moves it to `sd:/wiiu/apps/maelle/`
 with everything in it, so `noodsu.wuhb` can be deleted.
@@ -172,8 +177,8 @@ real DSi and Maelle over your home network, so you can carry on a game on either
    changed before syncing.
 
 Saves are read from where each side keeps them: on the DSi, as nds-bootstrap does (a `saves` folder next to the ROM, or
-beside it); in Maelle, next to the ROM or in the saves folder if that setting is on. A replaced save is kept as
-`.sav.bak`. DS cartridge games are synced; DSiWare and GBA saves aren't yet.
+beside it); in Maelle, next to the ROM or in the saves folder, whichever Save Location is set to. A replaced save is
+kept as `.sav.bak`. DS cartridge games are synced; DSiWare and GBA saves aren't yet.
 
 ### Building
 Install [devkitPro](https://devkitpro.org/wiki/Getting_Started) and its `wiiu-dev` and `gba-dev` packages, the latter
