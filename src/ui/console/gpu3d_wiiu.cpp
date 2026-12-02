@@ -67,7 +67,8 @@ char gpu3dDraw[512];
 #include "../../core/memory/rom_heap.h"
 
 extern const uint8_t gpu3d_color_gsh[], gpu3d_modulate_gsh[], gpu3d_decal_gsh[], gpu3d_modtrans_gsh[], gpu3d_edge_gsh[],
-    gpu3d_fog_gsh[], gpu3d_aa_gsh[], gpu3d_toon_gsh[], gpu3d_pack_gsh[], gpu3d_clear_gsh[], gpu3d_fill_gsh[], gpu3d_copy_gsh[];
+    gpu3d_fog_gsh[], gpu3d_aa_gsh[], gpu3d_toon_gsh[], gpu3d_pack_gsh[], gpu3d_clear_gsh[], gpu3d_fill_gsh[], gpu3d_copy_gsh[],
+    gpu3d_toontrans_gsh[];
 
 std::mutex gx2Mutex;
 
@@ -154,7 +155,7 @@ private:
     static constexpr float EDGE_BIAS = 1.0f / 256;
     static const uint32_t MAX_EDGE_INDICES = 2048 * 10 * 2; // Enough for every edge of the most polygons
 
-    WHBGfxShaderGroup groups[12];
+    WHBGfxShaderGroup groups[13];
     WHBGfxShaderGroup farGroup; // The vertex color shaders with positions from the far end of the equal test's margin
     GX2Sampler samplers[9];
     GX2ContextState *state = nullptr;
@@ -242,7 +243,8 @@ public:
 bool Gpu3DWiiU::init() {
     // Load the shaders, which share one vertex shader and its layout
     const uint8_t *shaders[] = { gpu3d_color_gsh, gpu3d_modulate_gsh, gpu3d_decal_gsh, gpu3d_modtrans_gsh, gpu3d_edge_gsh,
-        gpu3d_fog_gsh, gpu3d_aa_gsh, gpu3d_toon_gsh, gpu3d_pack_gsh, gpu3d_clear_gsh, gpu3d_fill_gsh, gpu3d_copy_gsh };
+        gpu3d_fog_gsh, gpu3d_aa_gsh, gpu3d_toon_gsh, gpu3d_pack_gsh, gpu3d_clear_gsh, gpu3d_fill_gsh, gpu3d_copy_gsh,
+        gpu3d_toontrans_gsh };
     for (int i = 0; i < int(sizeof(shaders) / sizeof(shaders[0])); i++) {
         if (!WHBGfxLoadGFDShaderGroup(&groups[i], 0, shaders[i])) return false;
         WHBGfxInitShaderAttribute(&groups[i], "position", 0, offsetof(GpuVertex, pos), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
@@ -253,7 +255,7 @@ bool Gpu3DWiiU::init() {
         if (!WHBGfxInitFetchShader(&groups[i])) return false;
 
         // The assembler can only enable the red channel of a second output, so enable all of them here
-        if (i < 4 || i == 7 || i == 9 || i == 10) groups[i].pixelShader->regs.cb_shader_mask = 0xFF;
+        if (i < 4 || i == 7 || i == 9 || i == 10 || i == 12) groups[i].pixelShader->regs.cb_shader_mask = 0xFF;
     }
     if (!WHBGfxLoadGFDShaderGroup(&farGroup, 0, gpu3d_color_gsh)) return false;
     WHBGfxInitShaderAttribute(&farGroup, "position", 0, offsetof(GpuVertex, far), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
@@ -1207,7 +1209,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         }
         if (draw.split) {
             // Draw the opaque pixels first, then the translucent ones with a shader that drops opaque pixels
-            // Only modulated textures can give both, since other modes use the polygon's alpha
+            // Only modulated textures and toon or highlight shading can give both, since they multiply the texture's
+            // alpha by the polygon's, while decal uses the polygon's alpha
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, std::max(0.99f, alphaMin));
             GX2SetDepthStencilControl(TRUE, TRUE, func, TRUE, FALSE,
                 equalMarks ? GX2_COMPARE_FUNC_NOT_EQUAL : GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE,
@@ -1218,7 +1221,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
             drawVertices(primitive, draw.count, draw.first);
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
-            if (draw.shader != 1) return;
+            if (draw.shader != 1 && draw.shader != 7) return;
             if (equalMarks) {
                 // Translucent pixels aren't drawn over ones from the same ID, which the marks can't test with, so
                 // the marks over those are cleared first
@@ -1237,7 +1240,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 drawVertices(primitive, draw.count, draw.first);
                 GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
             }
-            WHBGfxShaderGroup &trans = groups[3];
+            WHBGfxShaderGroup &trans = groups[draw.shader == 7 ? 12 : 3];
             GX2SetFetchShader(&trans.fetchShader);
             GX2SetVertexShader(trans.vertexShader);
             GX2SetPixelShader(trans.pixelShader);
