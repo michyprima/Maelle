@@ -9,7 +9,33 @@ permissions:
   contents: write
 
 jobs:
+  # pkg.devkitpro.org mostly answers GitHub's runners with 403, so nothing is installed with dkp-pacman: the ARM parts
+  # are built in the devkitARM image, which already has libgba, gba-tools, libnds, calico, default-arm7, dswifi,
+  # libfat-nds and ndstool
+  build-arm:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        submodules: true
+    - name: Compile MiGoomba
+      # The GB emulator for GBA that Game Boy ROMs run in, built into the Wii U app
+      run: make -C src/ui/console/migoomba DEVKITARM=$DEVKITPRO/devkitARM VARIANT=maelle
+    - name: Compile the DSi sync app
+      # Maelle Sync, the DSi app in savesync/dsi
+      run: make -C savesync/dsi -j$(nproc) DEVKITARM=$DEVKITPRO/devkitARM
+    - name: Upload
+      uses: actions/upload-artifact@v4
+      with:
+        name: maelle-arm
+        path: |
+          src/ui/console/migoomba/migoomba_maelle.gba
+          savesync/dsi/maelle-sync.nds
+
   release:
+    needs: build-arm
     runs-on: ubuntu-latest
     container: devkitpro/devkitppc:latest
     steps:
@@ -17,17 +43,16 @@ jobs:
       uses: actions/checkout@v4
       with:
         submodules: true
-    - name: Install the GBA library and tools
-      # The image has devkitARM already; MiGoomba also needs libgba, and gbafix from gba-tools
-      run: dkp-pacman -Sy --noconfirm --needed libgba gba-tools
-    - name: Install the DS libraries and tools
-      # For Maelle Sync, the DSi app in savesync/dsi: libnds with calico, which drive the DSi's Wi-Fi with WPA2, and the
-      # default ARM7 program ndstool puts in the ROM
-      run: dkp-pacman -S --noconfirm --needed libnds calico default-arm7 dswifi libfat-nds ndstool
+    - name: Download the ARM parts
+      uses: actions/download-artifact@v4
+      with:
+        name: maelle-arm
     - name: Compile
-      run: make -j$(nproc) VERSION=${{ github.ref_name }}
-    - name: Compile the DSi sync app
-      run: make -C savesync/dsi -j$(nproc) DEVKITARM=$DEVKITPRO/devkitARM && cp savesync/dsi/maelle-sync.nds .
+      # The ARM parts download to their places in the tree. MiGoomba is already built, and -o keeps make from building it
+      # again, which would need libgba
+      run: |
+        cp savesync/dsi/maelle-sync.nds .
+        make -j$(nproc) -o migoomba VERSION=${{ github.ref_name }}
     - name: Publish
       uses: softprops/action-gh-release@v2
       with:
