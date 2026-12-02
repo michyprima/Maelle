@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 
 #include "console_ui.h"
+#include "../../core/hle/cheat_database.h"
 #include "screen_frame.h"
 #include "version.h"
 #include <coreinit/cache.h>
@@ -2887,6 +2888,195 @@ bool ConsoleUI::stateMenu(bool save) {
     }
 }
 
+std::string ConsoleUI::wrapText(const std::string &text) {
+    // Break text into lines that fit in a message, and leave out what doesn't fit under them
+    const int width = 1100 * 48 / 38;
+    std::string result, line, word;
+    int lines = 1;
+    for (size_t i = 0; i <= text.size(); i++) {
+        if (i < text.size() && text[i] != ' ' && text[i] != '\n') {
+            word += text[i];
+            continue;
+        }
+        if (!line.empty() && stringWidth(line + " " + word) > width) {
+            if (++lines > 13) return result + fitString(line + " " + word, width);
+            result += line + "\n";
+            line.clear();
+        }
+        line += (line.empty() ? "" : " ") + word;
+        word.clear();
+        if (i < text.size() && text[i] == '\n') {
+            if (++lines > 13) return result + fitString(line, width);
+            result += line + "\n";
+            line.clear();
+        }
+    }
+    return result + fitString(line, width);
+}
+
+void ConsoleUI::cheatMenu() {
+    // Show the DS game's cheats, reading them again in case their file was changed since the game started
+    if (ndsPath.empty()) {
+        message("Cheats", "Cheats only work in DS games.");
+        return;
+    }
+    ActionReplay &replay = core->actionReplay;
+    replay.loadCheats();
+    if (replay.cheats.empty()) cheatDatabaseMenu();
+
+    int index = 0;
+    while (!replay.cheats.empty()) {
+        // List the cheats and whether they're on
+        std::vector<MenuItem> items;
+        for (const ARCheat &cheat : replay.cheats)
+            items.push_back(MenuItem(fitString(cheat.name, 960 * 48 / 38), cheat.enabled ? "On" : "Off"));
+        index = std::min<int>(index, items.size() - 1);
+        uint32_t pressed = menu("Cheats", items, index, "Delete", "Add", true, "Info");
+        ARCheat &cheat = replay.cheats[index];
+
+        if (pressed & defaultKeys[INPUT_B]) {
+            return;
+        }
+        else if (pressed & defaultKeys[INPUT_START]) {
+            // Add cheats from the database
+            cheatDatabaseMenu();
+            continue;
+        }
+        else if (pressed & defaultKeys[INPUT_Y]) {
+            // Show the cheat's whole name and its notes, which the database's start with a # for
+            std::string text = cheat.name + "\n";
+            for (const std::string &note : cheat.notes)
+                text += "\n" + note.substr(std::min(note.find_first_not_of("# "), note.size()));
+            message("Cheat Info", wrapText(text));
+            continue;
+        }
+        else if (pressed & defaultKeys[INPUT_X]) {
+            // Delete the cheat if confirmed
+            if (!message("Delete Cheat", wrapText("Do you want to delete this cheat?\n\n" + cheat.name), 1))
+                continue;
+            replay.cheats.erase(replay.cheats.begin() + index);
+        }
+        else if (pressed & defaultKeys[INPUT_A]) {
+            // Turn the cheat on or off
+            cheat.enabled = !cheat.enabled;
+        }
+        else {
+            continue;
+        }
+
+        // Keep the change in the cheat file
+        if (!replay.saveCheats())
+            message("Error", "The cheats couldn't be saved. The SD card might be full.");
+    }
+}
+
+void ConsoleUI::cheatDatabaseMenu() {
+    // Read the game's cheats from the database
+    showBusy("Reading cheats...");
+    CheatDatabase database;
+    switch (database.load(Settings::basePath + "/cheats/usrcheat.dat", ndsPath)) {
+    case DATABASE_FILE_FAIL:
+        message("Add Cheats", wrapText("There isn't a cheat database on the SD card. Put a usrcheat.dat in "
+            "wiiu/apps/maelle/cheats to choose from its cheats here.\n\nCheats can also be written in a .cht file with the "
+            "ROM's name in the same folder."));
+        return;
+    case DATABASE_FORMAT_FAIL:
+        message("Error", "The usrcheat.dat file doesn't have a valid format.");
+        return;
+    case DATABASE_GAME_FAIL:
+        message("Add Cheats", "The cheat database doesn't have any cheats for this game.");
+        return;
+    case DATABASE_OTHER_VERSION:
+        if (!message("Add Cheats", wrapText("The cheat database doesn't have this exact version of the game, only:\n" +
+            database.game + "\n\nIts cheats might not work, or crash the game. Do you want to see them anyway?"), 1))
+            return;
+        break;
+    case DATABASE_SUCCESS:
+        break;
+    }
+
+    // Cheats are added with their category's name before their own, since many only make sense with it
+    ActionReplay &replay = core->actionReplay;
+    auto fullName = [&](const DatabaseCheat &cheat) {
+        return (cheat.category < 0) ? cheat.name : (database.categories[cheat.category].name + ": " + cheat.name);
+    };
+    auto find = [&](const DatabaseCheat &cheat) {
+        std::string name = fullName(cheat);
+        return std::find_if(replay.cheats.begin(), replay.cheats.end(),
+            [&](const ARCheat &added) { return added.name == name && added.code == cheat.code; });
+    };
+
+    // Show the categories and the cheats outside them, or a category's cheats
+    std::function<void(int)> show = [&](int category) {
+        struct Entry { int category, cheat; }; // The one that isn't shown is -1
+        std::vector<Entry> entries;
+        std::vector<MenuItem> items;
+        for (int i = 0, last = -1; i < (int)database.cheats.size(); i++) {
+            const DatabaseCheat &cheat = database.cheats[i];
+            if (cheat.category == category)
+                entries.push_back({ -1, i });
+            else if (category < 0 && cheat.category != last)
+                entries.push_back({ cheat.category, -1 });
+            else
+                continue;
+            last = cheat.category;
+            items.push_back(MenuItem(fitString((entries.back().cheat < 0) ? database.categories[cheat.category].name :
+                cheat.name, 960 * 48 / 38)));
+        }
+
+        int index = 0;
+        while (true) {
+            // Mark the cheats that are already added, and the categories to open
+            for (size_t i = 0; i < entries.size(); i++)
+                items[i].setting = (entries[i].cheat < 0) ? ">" :
+                    (find(database.cheats[entries[i].cheat]) != replay.cheats.end()) ? "Added" : "";
+            uint32_t pressed = menu((category < 0) ? "Add Cheats" : fitString(database.categories[category].name,
+                1130 * 48 / 42), items, index, "", "", true, "Info");
+            const Entry &entry = entries[index];
+
+            if (pressed & defaultKeys[INPUT_B]) {
+                return;
+            }
+            else if (pressed & defaultKeys[INPUT_Y]) {
+                // Show the whole name and the note
+                message("Cheat Info", wrapText((entry.cheat < 0) ? (database.categories[entry.category].name + "\n\n" +
+                    database.categories[entry.category].note) : (database.cheats[entry.cheat].name + "\n\n" +
+                    database.cheats[entry.cheat].note)));
+            }
+            else if ((pressed & defaultKeys[INPUT_A]) && entry.cheat < 0) {
+                show(entry.category);
+            }
+            else if (pressed & defaultKeys[INPUT_A]) {
+                // Remove the cheat if it's added already, or else add it, turned on
+                const DatabaseCheat &chosen = database.cheats[entry.cheat];
+                auto added = find(chosen);
+                if (added != replay.cheats.end()) {
+                    replay.cheats.erase(added);
+                }
+                else {
+                    // Turn off the category's other cheats if only one should be on
+                    if (category >= 0 && database.categories[category].single) {
+                        for (const DatabaseCheat &cheat : database.cheats) {
+                            if (cheat.category != category) continue;
+                            auto other = find(cheat);
+                            if (other != replay.cheats.end()) other->enabled = false;
+                        }
+                    }
+                    ARCheat cheat;
+                    cheat.name = fullName(chosen);
+                    cheat.code = chosen.code;
+                    cheat.enabled = true;
+                    if (!chosen.note.empty()) cheat.notes.push_back("# " + chosen.note);
+                    replay.cheats.push_back(cheat);
+                }
+                if (!replay.saveCheats())
+                    message("Error", "The cheats couldn't be saved. The SD card might be full.");
+            }
+        }
+    };
+    show(-1);
+}
+
 void ConsoleUI::pauseMenu() {
     // Pause the emulator
     stopCore();
@@ -2899,7 +3089,8 @@ void ConsoleUI::pauseMenu() {
         MenuItem("Quick Save"),
         MenuItem("Quick Restore"),
         MenuItem("Save State"),
-        MenuItem("Load State")
+        MenuItem("Load State"),
+        MenuItem("Cheats")
     };
 #if defined(PROFILE_EMU) || defined(PROFILE_SAMPLER)
     items.push_back(MenuItem("3D Benchmark"));
@@ -2973,8 +3164,13 @@ void ConsoleUI::pauseMenu() {
                 startCore();
                 return;
 
+            case 7: // Cheats
+                // Open the list of cheats, which take effect once the game goes on
+                cheatMenu();
+                break;
+
 #if defined(PROFILE_EMU) || defined(PROFILE_SAMPLER)
-            case 7: { // 3D Benchmark
+            case 8: { // 3D Benchmark
                 // Re-render the paused frame's 3D with one thread on core 1, which nothing else uses while paused
                 // With the sampler, it records where rendering spends its time, shown under CPU Samples afterwards
                 struct Bench { Core *core; double ms; uint64_t px[PX_COUNT]; } bench = { core, 0, {} };

@@ -264,8 +264,9 @@ frames in DS mode first, so it has to be a game that boots. The menus, hotkeys a
 
 `cheats.sh <DS ROM> <system files folder>` checks cheats, on the Mac, and prints how many checks passed: cheat files with either
 line ending, with or without empty lines between cheats, saving them, and Action Replay codes for writes, conditions, loops,
-the counter and copies. Any ROM that loads will do, since it isn't run. The expected results come from GBATEK and Nitro Hax's
-cheat engine, not a real Action Replay.
+the counter, the data register and copies, and reading a made-up `usrcheat.dat`, whole and damaged. Any ROM that loads will
+do, since it isn't run. The expected results come from GBATEK and Nitro Hax's cheat engine, not a real Action Replay. The
+menus need the console.
 
 ## DSi headphones
 

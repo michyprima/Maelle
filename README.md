@@ -82,6 +82,8 @@ It's licensed under the GPL version 3, like NooDS.
   last ROM played already selected (can be turned off)
 - Any number of save states for each game, listed newest first with a picture, besides Quick Save and Quick Restore,
   which keep a single one, with optional hotkeys
+- Cheats screen in the pause menu for DS games, to turn Action Replay codes on and off while playing and add them from a
+  `usrcheat.dat` database
 - Menus page with left and right, and wrap around from either end
 - Pause menu rearranged, and Restart asks for confirmation
 - Optional Screen Frame setting: the space around the screens looks like a DSi, in any of its eight colours, with
@@ -123,6 +125,11 @@ with everything in it, so `noodsu.wuhb` can be deleted.
 Maelle should be able to run most DS and GBA games without any setup. Game Boy and Game Boy Color ROMs (`.gb`, `.gbc`)
 run in GBA mode in [MiGoomba](https://github.com/michyprima/migoomba), a Goomba Color fork built into the app; their saves
 are in Goomba's packed format, which MiGoomba's `tools/goombasave.py` converts.
+
+Cheats for DS games are in the pause menu. To choose from a cheat database, put its `usrcheat.dat` in
+`sd:/wiiu/apps/maelle/cheats/`. They're kept in the same folder in a `.cht` file with the ROM's name, which can also be written
+by hand: a line with `[Name]+`, or `-` for off, then the Action Replay code. Some codes change the game until it's restarted,
+even once they're off.
 
 System files go in `sd:/wiiu/apps/maelle/bios/`, and their paths can be changed in the `maelle.ini` file:
 - DS BIOS and firmware (`bios9.bin`, `bios7.bin`, `firmware.bin`) are needed to boot the system menu, and can be dumped

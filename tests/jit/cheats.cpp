@@ -1,9 +1,11 @@
 // Checks reading cheat files and running Action Replay codes, following GBATEK and Nitro Hax's cheat engine
 #include <unistd.h> // Before the core's headers, which replace ftruncate
 #include <fstream>
+#include <sstream>
 #define main gameMain
 #include "game.cpp"
 #undef main
+#include "hle/cheat_database.h"
 
 static int fails = 0, checks = 0;
 #define OK(x) do { checks++; if (!(x)) { fails++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
@@ -16,6 +18,12 @@ static std::vector<ARCheat> &load(const std::string &data) {
     std::ofstream(path, std::ios::binary) << data;
     OK(c->actionReplay.loadCheats());
     return c->actionReplay.cheats;
+}
+static void word(std::string &data, uint32_t value) { for (int i = 0; i < 32; i += 8) data += char(value >> i); }
+static void item(std::string &data, uint32_t flags, const std::string &name, const std::string &note) {
+    word(data, flags);
+    data += name + '\0' + note + '\0';
+    while (data.size() & 3) data += '\0';
 }
 static void code(const std::string &lines, int frames = 1) {
     for (int i = 0; i < 0x100; i += 4) wr(i, 0);
@@ -55,6 +63,13 @@ int main(int argc, char **argv) {
     load(crlf); OK(c->actionReplay.saveCheats()); OK(c->actionReplay.loadCheats());
     OK(c->actionReplay.cheats.size() == 2 && c->actionReplay.cheats[0].code.size() == 4 && !c->actionReplay.cheats[1].enabled);
 
+    // Other lines in a cheat are kept as notes, however long, and never run as code
+    const std::string note = "# " + std::string(508, 'x') + " 02300000 00000001", noted = "[One]+\n" + note + "\nadd cafe\n02300000 0000270F\n\n";
+    load(noted); OK(c->actionReplay.saveCheats()); load(noted);
+    OK((c->actionReplay.cheats[0].notes == std::vector<std::string>{ note, "add cafe" })); OK(c->actionReplay.cheats[0].code.size() == 2);
+    OK(c->actionReplay.saveCheats());
+    { std::ifstream file(path); std::stringstream text; text << file.rdbuf(); OK(text.str() == noted); }
+
     // Writes, and a disabled cheat
     code("02300000 12345678\n12300004 0000ABCD\n22300008 000000EF\n");
     OK(rd(0) == 0x12345678 && rd(4) == 0xABCD && rd(8) == 0xEF);
@@ -89,6 +104,67 @@ int main(int argc, char **argv) {
     OK(rd(0) == 0 && rd(0x14) == 0 && rd(0x10) == 1);
     code("E2300000 00000040\n44332211 88776655\n"); OK(rd(0) == 0x44332211 && rd(4) == 0x88776655 && rd(8) == 0);
     code("02300000 12345678\nD3000000 02300000\nF2300010 00000004\n"); OK(rd(0x10) == 0x12345678);
+
+    // The data register's operations, with shifts by their low byte
+    const struct { const char *line; uint32_t result; } ops[] = {
+        { "D4000000 00000010", 0x80000015 }, { "D4000001 00000012", 0x80000017 }, { "D4000002 80000004", 0x80000004 },
+        { "D4000003 80000001", 0x00000004 }, { "D4000004 00000004", 0x00000050 }, { "D4000005 00000004", 0x08000000 },
+        { "D4000006 00000004", 0x58000000 }, { "D4000006 00000020", 0x80000005 }, { "D4000007 00000004", 0xF8000000 },
+        { "D4000007 00000040", 0xFFFFFFFF }, { "D4000008 00000003", 0x8000000F }, { "D4000004 00000020", 0 },
+        { "D4000005 00000120", 0 }, { "D4000004 00000100", 0x80000005 }
+    };
+    for (auto &op : ops) {
+        code("D5000000 80000005\n" + std::string(op.line) + "\nD6000000 02300000\n");
+        OK(rd(0) == op.result);
+    }
+
+    // A cheat database with this ROM between two others, and a category, a cheat outside it, one without code and half a line
+    char header[0x200];
+    std::ifstream(rom, std::ios::binary).read(header, sizeof(header));
+    uint32_t crc = ~0u;
+    for (uint8_t byte : header) for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (((crc ^ (byte >> i)) & 1) ? 0xEDB88320 : 0);
+    auto database = [&](const std::string &id, uint32_t sum) {
+        std::string game = std::string("Game\0\0\0\0", 8);
+        word(game, 0xF0000006);
+        for (int i = 0; i < 8; i++) word(game, 0);
+        item(game, 0x11000003, "Items", "Pick one");
+        item(game, 5, "Star", "Press\nSelect"); word(game, 2); word(game, 0x02300000); word(game, 1);
+        item(game, 3, "Text", ""); word(game, 0);
+        item(game, 4, "Half", ""); word(game, 1); word(game, 0x02300000);
+        item(game, 5, "Alone", ""); word(game, 2); word(game, 0x12300000); word(game, 2);
+        item(game, 0x10000001, "Empty", "");
+        std::string data = std::string("R4 CheatCode\0\1\0\0", 16) + std::string(0xF0, 0);
+        uint32_t at = 0x100 + 4 * 16;
+        data += "AAAA"; word(data, 0); word(data, at); word(data, 0);
+        data += id; word(data, sum); word(data, at + 4); word(data, 0);
+        data += "ZZZZ"; word(data, 0); word(data, at + 4 + game.size()); word(data, 0);
+        return data + std::string(20, 0) + game + std::string(4, 0);
+    };
+    auto find = [&](const std::string &data, CheatDatabase &result) {
+        std::ofstream("usrcheat.dat", std::ios::binary) << data;
+        return result.load("usrcheat.dat", rom);
+    };
+    CheatDatabase db;
+    const std::string id(&header[0xC], 4), good = database(id, crc);
+    OK(find(good, db) == DATABASE_SUCCESS); OK(db.game == "Game"); OK(db.categories.size() == 2 && db.cheats.size() == 2);
+    if (db.categories.size() == 2 && db.cheats.size() == 2) {
+        OK(db.categories[0].name == "Items" && db.categories[0].note == "Pick one" && db.categories[0].single && !db.categories[1].single);
+        OK(db.cheats[0].name == "Star" && db.cheats[0].note == "Press Select" && db.cheats[0].category == 0);
+        OK((db.cheats[0].code == std::vector<uint32_t>{ 0x02300000, 1 }));
+        OK(db.cheats[1].name == "Alone" && db.cheats[1].category == -1 && db.cheats[1].code[1] == 2);
+    }
+    OK(find(database(id, crc + 1), db) == DATABASE_OTHER_VERSION && db.cheats.size() == 2);
+    OK(find(database("QQQQ", crc), db) == DATABASE_GAME_FAIL); OK(find("R4 CheatCode", db) == DATABASE_FORMAT_FAIL);
+    OK(find(std::string(0x200, 'x'), db) == DATABASE_FORMAT_FAIL); OK(db.load("none.dat", rom) == DATABASE_FILE_FAIL);
+    OK(db.load("usrcheat.dat", "none.nds") == DATABASE_GAME_FAIL);
+
+    // One that's cut short or damaged anywhere never crashes
+    for (size_t i = 0; i < good.size(); i++) {
+        find(good.substr(0, i), db);
+        std::string damaged = good;
+        damaged[i] = 0xFF;
+        find(damaged, db);
+    }
 
     printf("%d of %d checks passed\n", checks - fails, checks);
     return fails != 0;

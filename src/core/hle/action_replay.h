@@ -29,7 +29,8 @@ class Core;
 struct ARCheat {
     std::string name;
     std::vector<uint32_t> code;
-    bool enabled;
+    std::vector<std::string> notes; // Other lines in the file, like what the cheat does
+    bool enabled = false;
 };
 
 class ActionReplay {

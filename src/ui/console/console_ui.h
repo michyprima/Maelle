@@ -288,6 +288,9 @@ private:
     static bool saveListed(const std::string &replaced = "");
     static void newStateHotkey();
     static bool stateMenu(bool save);
+    static std::string wrapText(const std::string &text);
+    static void cheatMenu();
+    static void cheatDatabaseMenu();
     static const int LAUNCH_FIRMWARE = -2;
     static int launchOptions(bool gba, bool rom);
     static int saveTypeMenu(bool gba);

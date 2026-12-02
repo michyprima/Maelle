@@ -17,6 +17,8 @@
     along with Maelle. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+
 #include "../core.h"
 #include "../file_lock.h"
 
@@ -39,19 +41,29 @@ FILE *ActionReplay::openFile(const char *mode) {
     return nullptr;
 }
 
+static bool readLine(FILE *file, std::string &line) {
+    // Read a whole line of any length, so the rest of a long one isn't taken for another
+    line.clear();
+    char data[512];
+    while (fgets(data, sizeof(data), file) != nullptr) {
+        line += data;
+        if (line.back() == '\n') return true;
+    }
+    return !line.empty();
+}
+
 bool ActionReplay::loadCheats() {
     // Attempt to open the cheat file, keeping other file access out until it's closed
     std::lock_guard<FileLock> guard(fileLock());
     FILE *file = openFile("r");
     if (!file) return false;
-    char data[512];
     mutex.lock();
 
     // Reload cheats from the file, ignoring line endings so files written on Windows work too
     cheats.clear();
     bool inCheat = false;
-    while (fgets(data, 512, file) != nullptr) {
-        std::string line = data;
+    std::string line;
+    while (readLine(file, line)) {
         if (line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3); // UTF-8 byte order mark
         line.erase(line.find_last_not_of(" \t\r\n") + 1);
 
@@ -71,9 +83,12 @@ bool ActionReplay::loadCheats() {
             inCheat = false;
         }
         else if (inCheat) {
-            // Load a line of the cheat's code, skipping anything that isn't one
+            // Load a line of the cheat's code, which starts with 8 hex digits, or keep anything else as a note
             unsigned int first, second;
-            if (sscanf(line.c_str(), "%8x %8x", &first, &second) != 2) continue;
+            if (line.find_first_not_of("0123456789ABCDEFabcdef") < 8 || sscanf(line.c_str(), "%8x %8x", &first, &second) != 2) {
+                cheats.back().notes.push_back(line);
+                continue;
+            }
             cheats.back().code.push_back(first);
             cheats.back().code.push_back(second);
         }
@@ -95,15 +110,17 @@ bool ActionReplay::saveCheats() {
     // Write cheats back to the file
     for (uint32_t i = 0; i < cheats.size(); i++) {
         fprintf(file, "[%s]%c\n", cheats[i].name.c_str(), cheats[i].enabled ? '+' : '-');
+        for (const std::string &note : cheats[i].notes)
+            fprintf(file, "%s\n", note.c_str());
         for (uint32_t j = 0; j < cheats[i].code.size(); j += 2)
             fprintf(file, "%08X %08X\n", cheats[i].code[j], cheats[i].code[j + 1]);
         fprintf(file, "\n");
     }
 
-    // Close the file after writing it
+    // Close the file after writing it, which can fail too if the SD card is full
     mutex.unlock();
-    fclose(file);
-    return true;
+    bool failed = ferror(file);
+    return fclose(file) == 0 && !failed;
 }
 
 void ActionReplay::applyCheats() {
@@ -268,10 +285,22 @@ void ActionReplay::applyCheats() {
                     offset = line[1];
                     continue;
 
-                case 0xD4: // Add data
-                    // Add a word to the data register
-                    dataReg += line[1];
-                    continue;
+                case 0xD4: { // Change data
+                    // Change the data register with a word; a real Action Replay only adds, and the other operations are
+                    // Nitro Hax's, whose shifts use the low byte as ARM instructions do
+                    uint8_t shift = line[1];
+                    switch (line[0] & 0xFF) {
+                    case 0x1: dataReg |= line[1]; continue;
+                    case 0x2: dataReg &= line[1]; continue;
+                    case 0x3: dataReg ^= line[1]; continue;
+                    case 0x4: dataReg = (shift < 32) ? (dataReg << shift) : 0; continue;
+                    case 0x5: dataReg = (shift < 32) ? (dataReg >> shift) : 0; continue;
+                    case 0x6: dataReg = (dataReg >> (shift & 31)) | (dataReg << (-shift & 31)); continue;
+                    case 0x7: dataReg = int32_t(dataReg) >> std::min<int>(shift, 31); continue;
+                    case 0x8: dataReg *= line[1]; continue;
+                    default: dataReg += line[1]; continue;
+                    }
+                }
 
                 case 0xD5: // Set data
                     // Set the data register to a word

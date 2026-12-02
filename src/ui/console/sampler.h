@@ -26,7 +26,7 @@
 
 namespace Sampler {
     // The pause menu item comes after the 3D benchmark, which sampler builds always include
-    static const int MENU_INDEX = 8;
+    static const int MENU_INDEX = 9;
 
     void start();
     void stop();
