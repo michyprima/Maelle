@@ -38,7 +38,7 @@ Aes::Aes(Core *core): core(core) {
     // Generate the AES forward and reverse tables
     for (int i = 0; i < 0x100; i++) {
         uint8_t x = (fsBox[i] << 1) ^ ((fsBox[i] & 0x80) ? 0x11B : 0);
-        fTable[i] = (fsBox[i] * 0x10101) ^ (x * 0x1000001);
+        fTable[i] = (fsBox[i] * 0x10101) ^ (x * 0x1000001U);
         rTable[i] = (x = rsBox[i]) ? (pow[(log[x] + log[0xE]) % 0xFF] << 24) | (pow[(log[x] + log[0x9]) % 0xFF] << 16) |
             (pow[(log[x] + log[0xD]) % 0xFF] << 8) | pow[(log[x] + log[0xB]) % 0xFF] : 0;
     }
