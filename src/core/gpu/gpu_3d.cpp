@@ -76,7 +76,6 @@ Gpu3D::~Gpu3D() {
 void Gpu3D::saveState(FILE *file) {
     // Write state data to the file, after any queued commands have run
     sync();
-    uint32_t stat = gxStat | gxStatExec;
     fwrite(&state, sizeof(state), 1, file);
     fwrite(&pipeSize, sizeof(pipeSize), 1, file);
     fwrite(&testQueue, sizeof(testQueue), 1, file);
@@ -128,7 +127,7 @@ void Gpu3D::saveState(FILE *file) {
     fwrite(viewport, 2, sizeof(viewport) / 2, file);
     fwrite(viewportNext, 2, sizeof(viewportNext) / 2, file);
     fwrite(&gxFifo, sizeof(gxFifo), 1, file);
-    fwrite(&stat, sizeof(stat), 1, file);
+    fwrite(&gxStat, sizeof(gxStat), 1, file);
     fwrite(posResult, 4, sizeof(posResult) / 4, file);
     fwrite(vecResult, 2, sizeof(vecResult) / 2, file);
     fwrite(&gxFifoCount, sizeof(gxFifoCount), 1, file);
@@ -190,9 +189,9 @@ void Gpu3D::loadState(FILE *file, uint32_t) {
     fread(viewportNext, 2, sizeof(viewportNext) / 2, file);
     fread(&gxFifo, sizeof(gxFifo), 1, file);
     fread(&gxStat, sizeof(gxStat), 1, file);
-    gxStatExec = gxStat & EXEC_STAT_BITS;
-    gxStat &= ~EXEC_STAT_BITS;
     fifoMtx = mtx;
+    fifoPolygonAttr = polygonAttr;
+    fifoRenderFar = renderFar;
     fread(posResult, 4, sizeof(posResult) / 4, file);
     fread(vecResult, 2, sizeof(vecResult) / 2, file);
     fread(&gxFifoCount, sizeof(gxFifoCount), 1, file);
@@ -236,7 +235,7 @@ Vertex Gpu3D::intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val
     return vertex;
 }
 
-bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
+bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size, bool renderFar) {
     // Clip a polygon using the Sutherland-Hodgman algorithm, alternating between two vertex buffers
     // The extra buffer is left uninitialized, since clearing it for every polygon is costly
     bool clip = false;
@@ -304,11 +303,6 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size) {
     return clip;
 }
 
-static bool changesExecStat(uint8_t command) {
-    // Check if a command changes the GXSTAT bits that are set by execution, which is only the box test result
-    return command == 0x70;
-}
-
 void Gpu3D::startWorker() {
     // Start executing commands on a worker thread
     if (!queue) {
@@ -317,10 +311,11 @@ void Gpu3D::startWorker() {
         queue = (uint32_t*)(((uintptr_t)queueAlloc + 31) & ~31);
     }
     fifoMtx = mtx;
+    fifoPolygonAttr = polygonAttr;
+    fifoRenderFar = renderFar;
     queueEnd = queueStart = 0;
     queueHead.store(0);
     queueTail.store(0);
-    statDone.store(statSent);
     workerSleeping.store(false);
     workerStop.store(false);
     // Keep it on core 0 where threads can be placed, since core 2 also has the frontend and a hardware 3D renderer at the
@@ -359,11 +354,10 @@ void Gpu3D::stopWorker() {
 
 void Gpu3D::runWorker() {
     HB_SET_CORE(HB_GEOM_CORE);
-    uint32_t head = queueHead.load(), tail = head, stat = statDone.load(), published = head;
+    uint32_t head = queueHead.load(), tail = head, published = head;
     while (true) {
         if (head == tail && (tail = queueTail.load()) == head) {
             // Publish progress once caught up, so anything waiting on the worker can continue
-            statDone.store(stat);
             queueHead.store(head);
             published = head;
 
@@ -385,7 +379,6 @@ void Gpu3D::runWorker() {
         for (int i = 0; i < count; i++)
             params[i] = queue[(head + 1 + i) & (QUEUE_SIZE - 1)];
         execute(command, params);
-        if (changesExecStat(command)) stat++;
         head += count + 1;
 
         // Also publish progress regularly, so the emulator thread can reuse space if the queue fills up
@@ -418,7 +411,6 @@ void Gpu3D::queueCommand(uint8_t command, uint32_t *params, int count) {
         words[index] = params[i];
     }
     queueEnd = end + count + 1;
-    if (changesExecStat(command)) statSent++;
 }
 
 void Gpu3D::publishQueue(bool force) {
@@ -450,15 +442,12 @@ void Gpu3D::sync() {
     EP_ADD(EP_GEOM_SYNC, wait);
 }
 
-void Gpu3D::syncStat() {
-    // Wait for the worker to execute any queued commands that change the GXSTAT bits set by execution
-    if (!worker || statDone.load() == statSent) return;
-    publishQueue(true);
-    EP_START(wait);
-    SpinWait spin;
-    while (statDone.load() != statSent)
-        spin.pause();
-    EP_ADD(EP_GEOM_SYNC, wait);
+FORCE_INLINE void Gpu3D::trackAttr(uint8_t command, uint32_t param) {
+    // Keep the FIFO's copy of whether polygons past the far plane are drawn, as a command goes to the worker
+    if (command == 0x29) // POLYGON_ATTR
+        fifoPolygonAttr = param;
+    else if (command == 0x40) // BEGIN_VTXS
+        fifoRenderFar = fifoPolygonAttr & BIT(12);
 }
 
 int Gpu3D::stackSlot(uint8_t mode, uint8_t command, uint32_t param) {
@@ -615,7 +604,7 @@ void Gpu3D::execute(uint8_t command, uint32_t *params) {
         case 0x41: break; // END_VTXS
         case 0x50: swapBuffersCmd(params[0]); break; // SWAP_BUFFERS
         case 0x60: viewportCmd(params[0]); break; // VIEWPORT
-        case 0x70: boxTestCmd(params); break; // BOX_TEST
+        case 0x70: boxTestCmd(mtx, renderFar, params); break; // BOX_TEST
         case 0x71: posTestCmd(params); break; // POS_TEST
         case 0x72: vecTestCmd(params[0]); break; // VEC_TEST
 
@@ -639,8 +628,10 @@ void Gpu3D::runCommand(uint8_t command, size_t head, int count) {
 void Gpu3D::sendCommand(uint8_t command, uint32_t *params, int count) {
     // Apply the parts of a command that the FIFO handles, and then execute it, on the worker if running
     int passed = (command >= 0x20 && command < 0x50) ? count : takeCommand(command, params, count);
-    if (worker) queueCommand(command, params, passed);
-    else execute(command, params);
+    // With a worker, box tests use the FIFO's copies instead, since games test a lot of boxes and wait for each result
+    if (!worker) execute(command, params);
+    else if (command == 0x70) boxTestCmd(fifoMtx, fifoRenderFar, params);
+    else queueCommand(command, params, passed);
 }
 
 uint32_t Gpu3D::batchRoom() {
@@ -697,6 +688,7 @@ void Gpu3D::runCommands() {
                 words[index] = entries[(head + i) & mask].param;
             }
             end += count + 1;
+            trackAttr(entry.command, entry.param);
         }
         else {
             queueEnd = end;
@@ -955,7 +947,7 @@ void Gpu3D::addPolygon() {
     // Check if the polygon should be culled, and clip it if not
     bool cull = (!renderFront && dot > 0) || (!renderBack && dot < 0);
     EP_START_EMU(clipStart);
-    bool clip = cull ? false : clipPolygon(unclipped, clipped, &savedPolygon.size);
+    bool clip = cull ? false : clipPolygon(unclipped, clipped, &savedPolygon.size, renderFar);
     EP_ADD_EMU(EP_GEOM_CLIP, clipStart);
 
     // Hide polygons that are only a distant dot, unless they ask otherwise
@@ -1695,7 +1687,7 @@ void Gpu3D::viewportCmd(uint32_t param) {
     viewportNext[3] = ((191 - ((param >> 8) & 0xFF)) - viewportNext[1] + 1) & 0xFF;
 }
 
-void Gpu3D::boxTestCmd(uint32_t *params) {
+void Gpu3D::boxTestCmd(MatrixState &mtx, bool renderFar, uint32_t *params) {
     // Store the parameters (X-pos, Y-pos, Z-pos, width, height, depth)
     int16_t boxTestCoords[6] = {
         (int16_t)params[0], (int16_t)(params[0] >> 16),
@@ -1748,16 +1740,16 @@ void Gpu3D::boxTestCmd(uint32_t *params) {
     for (int i = 0; i < 6; i++) {
         uint8_t size = 4;
         Vertex clipped[10];
-        clipPolygon(faces[i], clipped, &size);
+        clipPolygon(faces[i], clipped, &size, renderFar);
 
         if (size > 0) {
-            gxStatExec |= BIT(1);
+            gxStat |= BIT(1);
             return;
         }
     }
 
     // Clear the result bit if none of the faces were in view
-    gxStatExec &= ~BIT(1);
+    gxStat &= ~BIT(1);
 }
 
 void Gpu3D::posTestCmd(uint32_t *params) {
@@ -2019,6 +2011,7 @@ bool Gpu3D::sendGxFifo(const uint8_t *data, int count) {
                 words[index] = params ? readLsb<uint32_t>(&data[(i + j) * 4]) : 0;
             }
             end += entries + 1;
+            trackAttr(command, params ? readLsb<uint32_t>(&data[i * 4]) : 0);
         }
         else {
             // Commands that the FIFO keeps track of are counted as their entries would be when added
@@ -2335,9 +2328,8 @@ void Gpu3D::checkFifoIrq() {
 }
 
 uint32_t Gpu3D::readGxStat() {
-    // Read from the GXSTAT register, once queued commands that change the bits set by execution have run
-    syncStat();
-    return gxStat | gxStatExec;
+    // Read from the GXSTAT register
+    return gxStat;
 }
 
 uint32_t Gpu3D::readRamCount() {

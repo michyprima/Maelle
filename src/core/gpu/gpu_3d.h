@@ -284,7 +284,6 @@ private:
 
     uint32_t gxFifo = 0x00000000;
     uint32_t gxStat = 0x04000000;
-    uint32_t gxStatExec = 0;
     int32_t posResult[4] = {};
     int16_t vecResult[3] = {};
 
@@ -293,16 +292,16 @@ private:
     // Commands can be executed on a worker thread, while the FIFO is still handled on the emulator thread
     // Commands are passed through a ring of words, and anything that reads their results waits for them first
     static const uint32_t QUEUE_SIZE = 0x10000;
-    static const uint32_t EXEC_STAT_BITS = BIT(1);
     // Each side only publishes its position now and then, and shared values are padded onto their own cache lines,
     // since sharing cache lines between cores is slow
     WorkerThread *worker = nullptr;
     bool workerHardware = false; // Whether the worker's priority was set for the hardware 3D renderer
     uint32_t *queue = nullptr, *queueAlloc = nullptr;
     uint32_t queueEnd = 0, queueStart = 0;
-    uint32_t statSent = 0;
+    uint32_t fifoPolygonAttr = 0; // The FIFO's copies of polygonAttr and renderFar, which box tests also need
+    bool fifoRenderFar = false;
     uint8_t padding1[64];
-    std::atomic<uint32_t> queueHead, statDone;
+    std::atomic<uint32_t> queueHead;
     std::atomic<bool> workerSleeping;
     uint8_t padding2[64];
     std::atomic<uint32_t> queueTail;
@@ -318,7 +317,7 @@ private:
     void queueCommand(uint8_t command, uint32_t *params, int count);
     void publishQueue(bool force);
     void sync();
-    void syncStat();
+    void trackAttr(uint8_t command, uint32_t param);
 
     int stackSlot(uint8_t mode, uint8_t command, uint32_t param);
     int takeCommand(uint8_t command, uint32_t *params, int count);
@@ -332,7 +331,7 @@ private:
 
     static uint32_t rgb5ToRgb6(uint16_t color);
     static Vertex intersection(Vertex *vtx1, Vertex *vtx2, int32_t val1, int32_t val2);
-    bool clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size);
+    static bool clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size, bool renderFar);
     bool isDistantDot(Vertex *vertices, int size);
 
     void processVertices();
@@ -373,7 +372,7 @@ private:
     void beginVtxsCmd(uint32_t param);
     void swapBuffersCmd(uint32_t param);
     void viewportCmd(uint32_t param);
-    void boxTestCmd(uint32_t *params);
+    void boxTestCmd(MatrixState &mtx, bool renderFar, uint32_t *params);
     void posTestCmd(uint32_t *params);
     void vecTestCmd(uint32_t param);
 
