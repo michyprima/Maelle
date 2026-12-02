@@ -49,6 +49,7 @@ private:
     std::mutex mutex;
     std::string path;
     int fd = -1;
+    uint32_t counter = 0; // Used by C5 codes, and kept between frames so they can count them
 
     FILE *openFile(const char *mode);
 };

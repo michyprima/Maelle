@@ -260,6 +260,13 @@ back exactly, the list's order and which files it takes, states from the same se
 DSi mode, replacing a state without losing the old one if that fails, and deleting the last one. The ROM is run for 400
 frames in DS mode first, so it has to be a game that boots. The menus, hotkeys and taking the picture need the console.
 
+## Cheats
+
+`cheats.sh <DS ROM> <system files folder>` checks cheats, on the Mac, and prints how many checks passed: cheat files with either
+line ending, with or without empty lines between cheats, saving them, and Action Replay codes for writes, conditions, loops,
+the counter and copies. Any ROM that loads will do, since it isn't run. The expected results come from GBATEK and Nitro Hax's
+cheat engine, not a real Action Replay.
+
 ## DSi headphones
 
 `gpio.sh <DS ROM> <system files folder>` checks the DSi's GPIO pins and the touchscreen controller's headset detection, on the

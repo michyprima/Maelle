@@ -47,24 +47,35 @@ bool ActionReplay::loadCheats() {
     char data[512];
     mutex.lock();
 
-    // Reload cheats from the file
+    // Reload cheats from the file, ignoring line endings so files written on Windows work too
     cheats.clear();
+    bool inCheat = false;
     while (fgets(data, 512, file) != nullptr) {
-        // Create a new cheat when one is found
-        if (data[0] != '[') continue;
-        cheats.push_back(ARCheat());
-        ARCheat &cheat = cheats[cheats.size() - 1];
+        std::string line = data;
+        if (line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3); // UTF-8 byte order mark
+        line.erase(line.find_last_not_of(" \t\r\n") + 1);
 
-        // Parse the cheat name and enabled state from the file
-        cheat.name = &data[1];
-        cheat.enabled = (cheat.name[cheat.name.size() - 2] == '+');
-        cheat.name = cheat.name.substr(0, cheat.name.size() - 3);
-        LOG_INFO("Loaded cheat: %s (%s)\n", cheat.name.c_str(), cheat.enabled ? "enabled" : "disabled");
+        if (line[0] == '[') {
+            // Create a new cheat when one is found, even without an empty line before it
+            cheats.push_back(ARCheat());
+            ARCheat &cheat = cheats.back();
+            inCheat = true;
 
-        // Load the cheat code up until an empty line
-        while (fgets(data, 512, file) != nullptr && data[0] != '\n') {
-            cheat.code.push_back(strtoll(&data[0], nullptr, 16));
-            cheat.code.push_back(strtoll(&data[8], nullptr, 16));
+            // Parse the cheat name and enabled state from the file
+            cheat.enabled = (line.back() == '+');
+            cheat.name = line.substr(1, line.rfind(']') - 1);
+            LOG_INFO("Loaded cheat: %s (%s)\n", cheat.name.c_str(), cheat.enabled ? "enabled" : "disabled");
+        }
+        else if (line.empty()) {
+            // End the cheat's code at an empty line
+            inCheat = false;
+        }
+        else if (inCheat) {
+            // Load a line of the cheat's code, skipping anything that isn't one
+            unsigned int first, second;
+            if (sscanf(line.c_str(), "%8x %8x", &first, &second) != 2) continue;
+            cheats.back().code.push_back(first);
+            cheats.back().code.push_back(second);
         }
     }
 
@@ -103,14 +114,14 @@ void ActionReplay::applyCheats() {
         if (!cheats[i].enabled) continue;
         uint32_t offset = 0;
         uint32_t dataReg = 0;
-        uint32_t counter = 0;
         uint32_t loopCount = 0;
         uint32_t loopAddress = 0;
         bool condFlag = false;
 
         // Loop through lines of a cheat's code
         for (uint32_t address = 0; address < cheats[i].code.size(); address += 2) {
-            // Check the condition flag
+            // Check the condition flag; one is enough for nested conditions, since skipped ones don't count as nested,
+            // so any condition outside an unmet one is met (GBATEK, and Nitro Hax's cheat engine)
             uint32_t *line = &cheats[i].code[address];
             if (condFlag) {
                 // Handle adjustments that happen regardless of condition
@@ -232,16 +243,17 @@ void ActionReplay::applyCheats() {
 
                 case 0xD1: // Next loop
                     // Jump to the loop address until the loop count runs out
+                    // The condition from the loop's start is restored every time, and a loop only starts if it's met
+                    condFlag = false;
                     if (loopCount) {
                         loopCount--;
                         address = loopAddress;
-                        continue;
                     }
-                    condFlag = false;
                     continue;
 
                 case 0xD2: // Next loop and flush
-                    // Jump to the loop address and reset registers after looping
+                    // Jump to the loop address and reset registers after looping, restoring the condition like above
+                    condFlag = false;
                     if (loopCount) {
                         loopCount--;
                         address = loopAddress;
@@ -249,7 +261,6 @@ void ActionReplay::applyCheats() {
                     }
                     offset = 0;
                     dataReg = 0;
-                    condFlag = false;
                     continue;
 
                 case 0xD3: // Set offset
@@ -309,7 +320,7 @@ void ActionReplay::applyCheats() {
 
             case 0xE: // Parameter copy
                 // Copy parameter bytes to memory and jump to the next opcode
-                for (uint32_t j = 0; j < line[1]; j++) {
+                for (uint32_t j = 0; j < line[1] && address + (j >> 2) + 2 < cheats[i].code.size(); j++) {
                     uint8_t value = line[(j >> 2) + 2] >> ((j & 0x3) * 8);
                     core->memory.write<uint8_t>(1, (line[0] & 0xFFFFFFF) + offset + j, value);
                 }
