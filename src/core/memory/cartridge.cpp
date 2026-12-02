@@ -2044,6 +2044,17 @@ bool CartridgeGba::findString(std::string string) {
     return false;
 }
 
+void CartridgeGba::allocPages() {
+    // Allocate whole 4KB pages for the ROM, since they're mapped whole: reads past the end of one at the top of the heap
+    // would crash, as MiGoomba's do when it looks for another game after the last one; they get 0xFFs, as unmapped ones do
+    size_t size = (size_t(romSize) + 0xFFF) & ~size_t(0xFFF);
+    freeRom(rom);
+    rom = allocRom(size);
+    romBufSize = rom ? size : 0;
+    if (!rom) throw ERROR_MEMORY;
+    memset(&rom[romSize], 0xFF, size - romSize);
+}
+
 bool CartridgeGba::loadGbRom() {
     // Check the header for the start of the Nintendo logo and a ROM size the GB emulator knows
     uint8_t header[0x150];
@@ -2061,12 +2072,7 @@ bool CartridgeGba::loadGbRom() {
     gbRom = true;
     if (saveSize == -1) resizeSave(0x10000, false);
     if (takeKeptRom()) return true;
-    freeRom(rom);
-    if (!(rom = allocRom(romSize))) {
-        romBufSize = 0;
-        throw ERROR_MEMORY;
-    }
-    romBufSize = romSize;
+    allocPages();
     memcpy(rom, gbEmulator, gbEmulatorSize);
     readRomFile(romFile, &rom[gbEmulatorSize], 0, std::min(fileSize, gameSize));
     if (fileSize < gameSize) memset(&rom[gbEmulatorSize + fileSize], 0, gameSize - fileSize);
@@ -2096,6 +2102,7 @@ bool CartridgeGba::loadRom() {
         if (!loadGbRom()) return false;
     }
     else if (!takeKeptRom()) {
+        allocPages();
         loadRomSection(0, romSize);
         fclose(romFile);
         romFile = nullptr;

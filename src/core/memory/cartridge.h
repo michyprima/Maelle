@@ -294,6 +294,7 @@ private:
 
     bool findString(std::string string);
     bool loadGbRom();
+    void allocPages();
     virtual bool loadRom();
 };
 
