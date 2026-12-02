@@ -107,12 +107,20 @@ int main(int argc, char **argv) {
         OK(rd(0x20) == 3 && rd(0x24) == 1 && rd(0x28) == 1);
     }
 
-    // The counter keeps counting between frames, even when its code is skipped
-    code("C5000000 00000003\nD3000000 00000000\nD9000000 02300000\nD4000000 00000001\nD6000000 02300000\n", 8);
-    OK(rd(0) == 2);
-    code("52300004 00000001\nC5000000 00000000\n02300000 00000001\n", 3); OK(rd(0) == 0);
-    code("C5000000 0000000F\n02300000 00000001\n", 4); OK(rd(0) == 0); // 8 + 3 + 4 = 15
-    c->actionReplay.applyCheats(); OK(rd(0) == 1);
+    // The counter goes up once a frame, so every C5 code sees the same count and one that's skipped doesn't change it
+    const std::string add = "D3000000 00000000\nD9000000 02300000\nD4000000 00000001\nD6000000 02300000\n";
+    const std::string add2 = "D3000000 00000000\nD9000000 02300004\nD4000000 00000001\nD6000000 02300004\nD0000000 00000000\n";
+    code("C5000000 00000003\n" + add, 8); OK(rd(0) == 2);
+    code("C5000000 00050007\n" + add, 32); OK(rd(0) == 4);
+    code("C5000000 00000001\n" + add + "D0000000 00000000\nC5000000 00000001\n" + add2, 8); OK(rd(0) == 4 && rd(4) == 4);
+    code("52300008 00000001\nC5000000 00000000\nD0000000 00000000\nC5000000 00000001\n" + add, 8); OK(rd(0) == 4);
+
+    // Nitro Hax's machine code is skipped, also inside an unmet condition and cut short
+    for (const char *start : { "", "52300020 00000001\n" }) {
+        code(std::string(start) + "C2000001 0000000C\n02300000 00000001\nD0000000 00000002\nD0000000 00000000\n02300004 00000001\n");
+        OK(rd(0) == 0 && rd(4) == 1);
+    }
+    code("C2000000 00000080\n02300000 00000001\n"); OK(rd(0) == 0);
 
     // Parameter copies, also skipped, with a parameter that looks like a D0, and cut short, and memory copies
     code("E2300000 00000005\n44332211 88776655\n02300010 00000001\n");

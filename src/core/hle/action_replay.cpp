@@ -147,8 +147,11 @@ void ActionReplay::enableCheat(size_t index) {
 }
 
 void ActionReplay::applyCheats() {
-    // Execute the code of enabled cheats
+    // Count the frame for C5 codes, once for all of them as Nitro Hax does, and as Kodewerx guesses the Trainer Toolkit does
     mutex.lock();
+    counter++;
+
+    // Execute the code of enabled cheats
     for (uint32_t i = 0; i < cheats.size(); i++) {
         // Define registers for executing a cheat
         if (!cheats[i].enabled) continue;
@@ -166,10 +169,8 @@ void ActionReplay::applyCheats() {
             if (condFlag) {
                 // Handle adjustments that happen regardless of condition
                 uint8_t op = (line[0] >> 24);
-                if ((op >> 4) == 0xE) // Parameter copy
+                if ((op >> 4) == 0xE || op == 0xC2) // Parameter copy, run code
                     address += ((line[1] + 0x7) & ~0x7) >> 2;
-                else if (op == 0xC5) // If counter
-                    counter++;
 
                 // Skip non-control opcodes if the flag is set
                 if (op != 0xD0 && op != 0xD1 && op != 0xD2)
@@ -262,9 +263,15 @@ void ActionReplay::applyCheats() {
                     loopAddress = address;
                     continue;
 
+                case 0xC2: // Run code
+                    // Skip the machine code that Nitro Hax would run here, so it isn't taken for more lines
+                    LOG_WARN("Skipping AR machine code: %08X %08X\n", line[0], line[1]);
+                    address += ((line[1] + 0x7) & ~0x7) >> 2;
+                    continue;
+
                 case 0xC5: // If counter
                     // Set the condition flag if the masked counter isn't equal to a half-word
-                    condFlag = (++counter & line[1] & 0xFFFF) != (line[1] >> 16);
+                    condFlag = (counter & line[1] & 0xFFFF) != (line[1] >> 16);
                     continue;
 
                 case 0xC6: // Write offset
