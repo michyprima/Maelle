@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <vector>
 
 class Core;
 
@@ -30,7 +31,19 @@ enum StateResult {
     STATE_SUCCESS,
     STATE_FILE_FAIL,
     STATE_FORMAT_FAIL,
-    STATE_VERSION_FAIL
+    STATE_VERSION_FAIL,
+    STATE_OTHER_MODE // Only for listed states, which load but switch between DS and DSi mode without all that starting in it does
+};
+
+// A picture kept at the end of a state's file, past what loading reads, with 3 bytes for each pixel
+struct StateImage {
+    int width = 0, height = 0;
+    std::vector<uint8_t> pixels;
+};
+
+struct StateInfo {
+    uint32_t size = 0; // The file's, with the picture
+    bool dsiMode = false, gbaMode = false; // What was running when it was saved
 };
 
 class SaveStates {
@@ -39,9 +52,18 @@ public:
     void setPath(std::string path, bool gba);
     void setFd(int fd, bool gba);
 
-    StateResult checkState();
-    bool saveState();
-    bool loadState();
+    // Without a path, these use the quick state
+    StateResult checkState(const std::string &path = "");
+    bool saveState(const std::string &path = "", const StateImage *image = nullptr);
+    bool loadState(const std::string &path = "");
+
+    // The game's other states are in a folder of its own beside the quick one, named by when they were saved
+    std::vector<std::string> listStates(); // Their names without the extension, newest first
+    std::string listedPath(const std::string &name);
+    bool saveListed(const StateImage &image, const std::string &replaced = "");
+    bool deleteListed(const std::string &name);
+    std::string quickPath();
+    static bool readImage(const std::string &path, StateImage &image, StateInfo &info);
 
     template <typename F> static void writeFifo(F &fifo, FILE *file);
     template <typename F> static void readFifo(F &fifo, FILE *file);
@@ -55,7 +77,8 @@ private:
     static const uint32_t stateVersion;
     static const uint32_t oldestVersion;
 
-    FILE *openFile(const char *mode);
+    FILE *openFile(const char *mode, const std::string &path = "");
+    std::string stateFolder();
 };
 
 template <typename F> void SaveStates::writeFifo(F &fifo, FILE *file) {

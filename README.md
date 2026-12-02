@@ -80,6 +80,8 @@ It's licensed under the GPL version 3, like NooDS.
   pressing both together when remapping it
 - File browser: set a default folder (Y), open a ROM's launch options (−) to run it with a chosen save type, and find the
   last ROM played already selected (can be turned off)
+- Any number of save states for each game, listed newest first with a picture, besides Quick Save and Quick Restore,
+  which keep a single one, with optional hotkeys
 - Menus page with left and right, and wrap around from either end
 - Pause menu rearranged, and Restart asks for confirmation
 - Optional Screen Frame setting: the space around the screens looks like a DSi, in any of its eight colours, with

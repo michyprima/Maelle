@@ -18,6 +18,13 @@
     along with Maelle. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+#include <cstring>
+#include <ctime>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "core.h"
 #include "file_lock.h"
 
@@ -39,7 +46,10 @@ void SaveStates::setFd(int fd, bool gba) {
     (gba ? gbaFd : ndsFd) = fd;
 }
 
-FILE *SaveStates::openFile(const char *mode) {
+FILE *SaveStates::openFile(const char *mode, const std::string &path) {
+    // Open a listed state's file if given
+    if (path != "") return fopen(path.c_str(), mode);
+
     // Open the NDS or GBA state file based on what's running
     if (gbaFd != -1 && (core->gbaMode || ndsFd == -1))
         return fdopen(dup(gbaFd), mode);
@@ -52,21 +62,28 @@ FILE *SaveStates::openFile(const char *mode) {
     return nullptr;
 }
 
-StateResult SaveStates::checkState() {
+StateResult SaveStates::checkState(const std::string &path) {
     std::lock_guard<FileLock> guard(fileLock());
     // Try to open the state file, if it exists
-    FILE *file = openFile("rb");
+    FILE *file = openFile("rb", path);
     if (!file) return STATE_FILE_FAIL;
     fseek(file, 0, SEEK_END);
     uint32_t size = ftell(file);
     fseek(file, 0, SEEK_SET);
-    if (size == 0) return STATE_FILE_FAIL;
+    if (size == 0) {
+        fclose(file);
+        return STATE_FILE_FAIL;
+    }
 
     // Get header values from the file for comparison
     uint8_t tag[4];
     uint32_t version;
     fread(tag, sizeof(uint8_t), 4, file);
     fread(&version, sizeof(uint32_t), 1, file);
+
+    // Get whether it was saved in DSi mode, which is the first thing after the header
+    bool dsiMode = false;
+    fread(&dsiMode, sizeof(dsiMode), 1, file);
     fclose(file);
 
     // Check if the format tag matches
@@ -77,13 +94,17 @@ StateResult SaveStates::checkState() {
     // Check if the state version is one that can be loaded
     if (version < oldestVersion || version > stateVersion)
         return STATE_VERSION_FAIL;
+
+    // Check if a listed state is from the mode that's running
+    if (path != "" && dsiMode != core->dsiMode)
+        return STATE_OTHER_MODE;
     return STATE_SUCCESS;
 }
 
-bool SaveStates::saveState() {
+bool SaveStates::saveState(const std::string &path, const StateImage *image) {
     std::lock_guard<FileLock> guard(fileLock());
     // Open the state file and write the header
-    FILE *file = openFile("wb");
+    FILE *file = openFile("wb", path);
     if (!file) return false;
     fwrite(stateTag, sizeof(uint8_t), 4, file);
     fwrite(&stateVersion, sizeof(uint32_t), 1, file);
@@ -128,14 +149,24 @@ bool SaveStates::saveState() {
     core->timers[1].saveState(file);
     core->wifi.saveState(file);
     core->slot2.saveState(file);
-    fclose(file);
-    return true;
+
+    // Write the picture if given, with its size and a tag at the very end, which loading never gets to
+    if (image) {
+        uint8_t footer[] = { uint8_t(image->width >> 8), uint8_t(image->width), uint8_t(image->height >> 8),
+            uint8_t(image->height), 'S', 'H', 'O', 'T' };
+        fwrite(image->pixels.data(), 1, image->pixels.size(), file);
+        fwrite(footer, 1, sizeof(footer), file);
+    }
+
+    // Report a write that failed, such as with a full SD card
+    bool failed = ferror(file);
+    return !fclose(file) && !failed;
 }
 
-bool SaveStates::loadState() {
+bool SaveStates::loadState(const std::string &path) {
     std::lock_guard<FileLock> guard(fileLock());
     // Open the state file and read past the header, keeping the version that components read their state for
-    FILE *file = openFile("rb");
+    FILE *file = openFile("rb", path);
     if (!file) return false;
     uint32_t version;
     fseek(file, 4, SEEK_SET);
@@ -190,4 +221,119 @@ bool SaveStates::loadState() {
     // the halt states before the load, which could leave CPUs that should run stopped until something halted one
     core->updateRun();
     return true;
+}
+
+std::string SaveStates::quickPath() {
+    // Get the path of the quick state based on what's running, like openFile does
+    return (gbaPath != "" && (core->gbaMode || ndsPath == "")) ? gbaPath : ndsPath;
+}
+
+std::string SaveStates::stateFolder() {
+    // Get the folder for the running game's listed states, which is the quick state's path without its extension
+    std::string path = quickPath();
+    size_t slash = path.find_last_of("/\\"), dot = path.rfind('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) path.resize(dot);
+
+    // FAT folder names can't end with dots or spaces
+    while (!path.empty() && (path.back() == '.' || path.back() == ' ')) path.pop_back();
+    return path;
+}
+
+std::string SaveStates::listedPath(const std::string &name) {
+    return stateFolder() + "/" + name + ".noo";
+}
+
+std::vector<std::string> SaveStates::listStates() {
+    // List the files named by a date and time, as saveListed names them
+    std::vector<std::string> names;
+    std::string folder = stateFolder();
+    if (folder.empty()) return names;
+    {
+        std::lock_guard<FileLock> guard(fileLock());
+        DIR *dir = opendir(folder.c_str());
+        if (!dir) return names;
+        while (dirent *entry = readdir(dir)) {
+            static const char *format = "0000-00-00 00-00-00.noo";
+            std::string name = entry->d_name;
+            bool match = (name.size() == strlen(format));
+            for (size_t i = 0; match && i < name.size(); i++)
+                match = (format[i] == '0') ? (name[i] >= '0' && name[i] <= '9') : (name[i] == format[i]);
+            if (match) names.push_back(name.substr(0, name.size() - 4));
+        }
+        closedir(dir);
+    }
+
+    // The names sort by time, unlike the files' own dates, which change when they're copied
+    std::sort(names.rbegin(), names.rend());
+    return names;
+}
+
+bool SaveStates::saveListed(const StateImage &image, const std::string &replaced) {
+    std::lock_guard<FileLock> guard(fileLock());
+    std::string folder = stateFolder();
+    if (folder.empty()) return false;
+    mkdir(folder.c_str(), 0777);
+
+    // Name the state by the current time, moving on if a state from the same second is there
+    std::string path;
+    struct stat existing;
+    std::time_t now = std::time(nullptr);
+    do {
+        char name[64];
+        std::strftime(name, sizeof(name), "%Y-%m-%d %H-%M-%S", std::localtime(&now));
+        path = listedPath(name);
+        now++;
+    }
+    while (stat(path.c_str(), &existing) == 0);
+
+    // Don't leave half a state behind, and only give up a replaced one once the new one is written
+    bool success = saveState(path, &image);
+    if (!success) {
+        remove(path.c_str());
+        rmdir(folder.c_str());
+    }
+    else if (replaced != "") {
+        remove(listedPath(replaced).c_str());
+    }
+    return success;
+}
+
+bool SaveStates::deleteListed(const std::string &name) {
+    // Delete a state, and the game's folder if that was the last one, since only an empty folder can be removed
+    std::lock_guard<FileLock> guard(fileLock());
+    bool success = !remove(listedPath(name).c_str());
+    rmdir(stateFolder().c_str());
+    return success;
+}
+
+bool SaveStates::readImage(const std::string &path, StateImage &image, StateInfo &info) {
+    // Get a state's size and modes, and its picture if it has one
+    std::lock_guard<FileLock> guard(fileLock());
+    info = StateInfo();
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file) return false;
+
+    // The modes come first after the header, as Core::saveState writes them
+    uint8_t header[10] = {};
+    fread(header, 1, sizeof(header), file);
+    info.dsiMode = header[8];
+    info.gbaMode = header[9];
+    fseek(file, 0, SEEK_END);
+    uint32_t fileSize = info.size = ftell(file);
+    uint8_t footer[8] = {};
+    bool success = fileSize > sizeof(footer) && !fseek(file, fileSize - sizeof(footer), SEEK_SET) &&
+        fread(footer, 1, sizeof(footer), file) == sizeof(footer) && !memcmp(&footer[4], "SHOT", 4);
+    if (success) {
+        image.width = (footer[0] << 8) | footer[1];
+        image.height = (footer[2] << 8) | footer[3];
+        size_t size = image.width * image.height * 3;
+        success = size > 0 && image.width <= 512 && image.height <= 768 && size + sizeof(footer) < fileSize;
+        if (success) {
+            image.pixels.resize(size);
+            success = !fseek(file, fileSize - sizeof(footer) - size, SEEK_SET) &&
+                fread(image.pixels.data(), 1, size, file) == size;
+        }
+    }
+    fclose(file);
+    return success;
 }

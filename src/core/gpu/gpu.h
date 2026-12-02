@@ -61,6 +61,8 @@ public:
     uint32_t *newHiRes3D();
     static void freeHiRes3D(uint32_t *buffer);
     static uint32_t *shareHiRes3D(uint32_t *buffer);
+    static uint32_t rgb5ToRgb8(uint32_t color);
+    static uint32_t rgb6ToRgb8(uint32_t color);
     void invalidate3D() { dirty3D |= BIT(0); }
 
     void gbaScanline240();
@@ -148,8 +150,6 @@ private:
     uint8_t fifoDmas = 0; // The DMA channels waiting for it when the frame started, the only ones it starts
     uint16_t fifoLines[192][256] = {};
 
-    static uint32_t rgb5ToRgb8(uint32_t color);
-    static uint32_t rgb6ToRgb8(uint32_t color);
     static uint16_t rgb6ToRgb5(uint32_t color);
 
     void drawGbaThreaded();

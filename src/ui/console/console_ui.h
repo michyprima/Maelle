@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,11 @@ enum MenuInputs {
     INPUT_FAST_HOLD,
     INPUT_FAST_TOGG,
     INPUT_SCRN_SWAP,
+    INPUT_QUICK_SAVE,
+    INPUT_QUICK_RESTORE,
+    INPUT_NEW_STATE,
+    INPUT_SAVE_STATE,
+    INPUT_LOAD_STATE,
     INPUT_MIC_BLOW,
     INPUT_POINTER_TOUCH,
     INPUT_SUN_UP,
@@ -80,6 +86,10 @@ struct MenuItem {
     bool marked = false; // Whether a dot is drawn before its setting, for a game's own value
     std::vector<std::string> tags; // Pills on a second line under the name, if any
     std::string file; // The file name behind a file browser item, which the name may not be
+    bool shot = false; // Whether there's room for a save state's picture
+    void *shotTex = nullptr; // A save state's picture, with the DS's screens one above the other
+    int shotWidth = 0, shotHeight = 0;
+    std::function<void(MenuItem&)> load; // Fills in the rest of the item once it's shown, for a list of save states
 
     MenuItem(std::string name, std::string setting = "", void *iconTex = nullptr, uint8_t iconSize = 0):
         name(name), setting(setting), iconTex(iconTex), iconSize(iconSize), header(false) {}
@@ -248,7 +258,8 @@ private:
         int *tab = nullptr, const std::vector<std::string> *choices = nullptr, int *choice = nullptr,
         bool actionYMarked = false);
     static uint32_t message(std::string title, std::string text, int type = 0,
-        std::string labelA = "OK", std::string labelB = "Back");
+        std::string labelA = "OK", std::string labelB = "Back", const MenuItem *shot = nullptr);
+    static float drawShot(const MenuItem &item, float x, float y, float h, bool draw = true);
 
 #ifdef JIT_SELFTEST
     static void jitSelfTest();
@@ -263,6 +274,20 @@ private:
     static void aboutMenu();
     static void syncMenu();
     static void pauseMenu();
+    static std::string notice; // Text shown over the game while a state is saved or loaded, and for a while after
+    static std::chrono::steady_clock::time_point noticeEnd;
+    static void showNotice(const std::string &text, int milliseconds);
+    static void showBusy(const std::string &text);
+    static StateImage captureScreens();
+    static void readShot(MenuItem &item, const std::string &path);
+    static uint32_t quickMessage(std::string title, std::string text);
+    static bool saveQuick();
+    static void loadState(const std::string &path = "");
+    static void quickHotkey(bool restore);
+    static bool warnFirstState();
+    static bool saveListed(const std::string &replaced = "");
+    static void newStateHotkey();
+    static bool stateMenu(bool save);
     static const int LAUNCH_FIRMWARE = -2;
     static int launchOptions(bool gba, bool rom);
     static int saveTypeMenu(bool gba);

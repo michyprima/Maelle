@@ -25,12 +25,14 @@
 #include <new>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <dirent.h>
 #include <sys/stat.h>
 
 #include "console_ui.h"
 #include "screen_frame.h"
 #include "version.h"
+#include <coreinit/cache.h>
 #include <coreinit/core.h>
 #include <coreinit/memory.h>
 #include <coreinit/thread.h>
@@ -187,6 +189,8 @@ int ConsoleUI::micInput = 1;
 int ConsoleUI::stickPointer = 0;
 float ConsoleUI::pointerX = 128, ConsoleUI::pointerY = 96;
 std::chrono::steady_clock::time_point ConsoleUI::pointerHide;
+std::string ConsoleUI::notice;
+std::chrono::steady_clock::time_point ConsoleUI::noticeEnd;
 void *ConsoleUI::frameTextures[2];
 ScreenFrame::LightPatch ConsoleUI::lightPatches[2][ScreenFrame::LIGHT_COUNT];
 int ConsoleUI::lightsShown[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
@@ -417,6 +421,11 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyFastHold", &keyBinds[INPUT_FAST_HOLD], false, true),
         Setting("keyFastToggle", &keyBinds[INPUT_FAST_TOGG], false, true),
         Setting("keyScreenSwap", &keyBinds[INPUT_SCRN_SWAP], false, true),
+        Setting("keyQuickSave", &keyBinds[INPUT_QUICK_SAVE], false, true),
+        Setting("keyQuickRestore", &keyBinds[INPUT_QUICK_RESTORE], false, true),
+        Setting("keyNewState", &keyBinds[INPUT_NEW_STATE], false, true),
+        Setting("keySaveState", &keyBinds[INPUT_SAVE_STATE], false, true),
+        Setting("keyLoadState", &keyBinds[INPUT_LOAD_STATE], false, true),
         Setting("keyMicBlow", &keyBinds[INPUT_MIC_BLOW], false, true),
         Setting("keyPointerTouch", &keyBinds[INPUT_POINTER_TOUCH], false, true),
         Setting("keySunUp", &keyBinds[INPUT_SUN_UP], false, true),
@@ -425,6 +434,11 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyFastHoldCombo", &keyCombos[INPUT_FAST_HOLD - INPUT_MENU], false, true),
         Setting("keyFastToggleCombo", &keyCombos[INPUT_FAST_TOGG - INPUT_MENU], false, true),
         Setting("keyScreenSwapCombo", &keyCombos[INPUT_SCRN_SWAP - INPUT_MENU], false, true),
+        Setting("keyQuickSaveCombo", &keyCombos[INPUT_QUICK_SAVE - INPUT_MENU], false, true),
+        Setting("keyQuickRestoreCombo", &keyCombos[INPUT_QUICK_RESTORE - INPUT_MENU], false, true),
+        Setting("keyNewStateCombo", &keyCombos[INPUT_NEW_STATE - INPUT_MENU], false, true),
+        Setting("keySaveStateCombo", &keyCombos[INPUT_SAVE_STATE - INPUT_MENU], false, true),
+        Setting("keyLoadStateCombo", &keyCombos[INPUT_LOAD_STATE - INPUT_MENU], false, true),
         Setting("keyMicBlowCombo", &keyCombos[INPUT_MIC_BLOW - INPUT_MENU], false, true),
         Setting("keyPointerTouchCombo", &keyCombos[INPUT_POINTER_TOUCH - INPUT_MENU], false, true),
         Setting("keySunUpCombo", &keyCombos[INPUT_SUN_UP - INPUT_MENU], false, true),
@@ -492,6 +506,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
     bool texShift = false, texGba = false;
     bool texPacked = false; // Whether the top and bottom textures use the packed frame
     bool gbaTexPacked = false; // Whether the GBA texture uses the packed GBA frame
+    int stateHotkey = -1; // A hotkey that saves or loads a state, done once a frame with its notice is shown
 
     while (running) {
         // Check if GBA mode changed
@@ -906,6 +921,16 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
                 drawString(lines[i], SCALE(5), SCALE(48) + SCALE(30) * i, SCALE(30));
         }
 #endif
+        // Draw the notice in a pill at the bottom, fading out over its last 300 ms
+        std::chrono::duration<float> noticeLeft = noticeEnd - std::chrono::steady_clock::now();
+        if (noticeLeft.count() <= 0) notice.clear();
+        if (!notice.empty()) {
+            float alpha = std::min(1.0f, noticeLeft.count() / 0.3f);
+            float width = stringWidth(notice) * SCALE(32) / 48.0f + SCALE(48);
+            drawPill((uiWidth - width) / 2, SCALE(636), width, SCALE(52), uint32_t(0xC0 * alpha) << 24);
+            drawString(notice, (uiWidth - width) / 2 + SCALE(24), SCALE(645), SCALE(32),
+                (uint32_t(0xFF * alpha) << 24) | 0xFFFFFF);
+        }
         menuHeight = savedHeight;
         menuTop = savedTop;
 
@@ -1045,7 +1070,15 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         }
 
         // Handle pressing special hotkeys
-        if (hotkeyPressed(INPUT_MENU, pressed, held)) {
+        if (stateHotkey >= 0) {
+            // Save or load a state now that the last frame shows its notice
+            if (stateHotkey == INPUT_NEW_STATE)
+                newStateHotkey();
+            else
+                quickHotkey(stateHotkey == INPUT_QUICK_RESTORE);
+            stateHotkey = -1;
+        }
+        else if (hotkeyPressed(INPUT_MENU, pressed, held)) {
             // Open the pause menu
             pauseMenu();
         }
@@ -1072,6 +1105,24 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             static const int swapped[] = { 1, 2, 1, 4, 3 };
             ScreenLayout::screenSizing = swapped[ScreenLayout::screenSizing % 5];
             changed = true;
+        }
+        else if (hotkeyPressed(INPUT_QUICK_SAVE, pressed, held)) {
+            stateHotkey = INPUT_QUICK_SAVE;
+            showNotice("Saving state...", 1000);
+        }
+        else if (hotkeyPressed(INPUT_QUICK_RESTORE, pressed, held)) {
+            stateHotkey = INPUT_QUICK_RESTORE;
+            showNotice("Loading state...", 1000);
+        }
+        else if (hotkeyPressed(INPUT_NEW_STATE, pressed, held)) {
+            stateHotkey = INPUT_NEW_STATE;
+            showNotice("Saving state...", 1000);
+        }
+        else if (hotkeyPressed(INPUT_SAVE_STATE, pressed, held) || hotkeyPressed(INPUT_LOAD_STATE, pressed, held)) {
+            // Open a list of states, and go back to the game whether one was saved or loaded or not
+            stopCore();
+            stateMenu(hotkeyPressed(INPUT_SAVE_STATE, pressed, held));
+            startCore();
         }
     }
 
@@ -1537,6 +1588,16 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
         rowHeight = 82;
     }
 
+    // A list of save states has 4 rows tall enough for their pictures
+    bool shots = std::any_of(items.begin(), items.end(), [](const MenuItem &item) { return item.shot; });
+    if (shots) {
+        rows = 4;
+        rowHeight = 126;
+    }
+
+    // While scrolling, the selection stays on this row, around the middle
+    const int middle = shots ? 1 : 3;
+
     while (true) {
         // Draw the borders
         startFrame(palette[0]);
@@ -1682,13 +1743,13 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
                 // Scroll the list based on how far it's been dragged
                 int newIndex = touchIndex + (touchStart.y - touch.y) / rowHeight;
                 if ((int)items.size() > rows && newIndex != touchIndex)
-                    index = std::max(3, std::min<int>(items.size() - rows + 3, newIndex));
+                    index = std::max(middle, std::min<int>(items.size() - rows + middle, newIndex));
             }
             else if (touch.x > touchStart.x + 25 || touch.x < touchStart.x - 25
                 || touch.y > touchStart.y + 25 || touch.y < touchStart.y - 25) {
                 // Start scrolling from the current index if a touch is dragged
                 touchScroll = true;
-                touchIndex = std::max(3, std::min<int>(items.size() - rows + 3, index));
+                touchIndex = std::max(middle, std::min<int>(items.size() - rows + middle, index));
             }
         }
         else { // Released
@@ -1742,12 +1803,12 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
         int size = std::min<int>(rows, items.size());
         for (int i = 0, offset; i < size; i++) {
             // Determine the scroll offset
-            if (index < 4 || (int)items.size() <= rows)
+            if (index <= middle || (int)items.size() <= rows)
                 offset = i;
-            else if (index > (int)items.size() - rows + 3)
+            else if (index > (int)items.size() - rows + middle)
                 offset = items.size() - rows + i;
             else
-                offset = i + index - 3;
+                offset = i + index - middle;
 
             // Simulate an A press on a selection if it was tapped
             if (!items[offset].header && (!touchStarted && !touchScroll && touchStart.x >= 90 &&
@@ -1776,18 +1837,33 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
                 continue;
             }
 
-            // Draw the current item's name, with its tags under it as pills if it has any
+            // Read what an item shows from its file the first time it's on screen, so rows always appear complete
+            if (items[offset].load) {
+                std::function<void(MenuItem&)> load;
+                load.swap(items[offset].load);
+                load(items[offset]);
+            }
+
+            // Draw a save state's picture, with the DS's screens side by side, and its name after it
             int x = (items[offset].iconSize > 0) ? 184 : 105;
-            if (items[offset].tags.empty()) {
+            if (shots) {
+                drawShot(items[offset], x, top + (rowHeight - 108) / 2 + i * rowHeight, 108);
+                x += 2 * 144 + 4 + 24;
+            }
+
+            // Draw the current item's name, with its tags under it as pills if it has any
+            int tagTop = top + i * rowHeight + (shots ? 22 : 0); // Centered in the taller rows of save states
+            if (items[offset].tags.empty() && !shots) {
                 drawString(items[offset].name, SCALE(x), SCALE(top + (rowHeight - 38) / 2 + i * rowHeight), SCALE(38), palette[1]);
             }
             else {
-                drawString(fitString(items[offset].name, (1175 - x) * 48 / 38), SCALE(x), SCALE(top + 6 + i * rowHeight),
+                drawString(fitString(items[offset].name, (1175 - x) * 48 / 38), SCALE(x), SCALE(tagTop + (shots ? 1 : 6)),
                     SCALE(38), palette[1]);
 
-                // Pills are the separator color with text halfway between the item text and grey, centred 59 down
+                // Pills are the separator color with text halfway between the item text and grey, centred 59 down, or
+                // further from the name for save states
                 const float size = 20, height = 23, pad = 9, gap = 6;
-                float center = top + 59 + i * rowHeight, px = x;
+                float center = tagTop + (shots ? 64 : 59), px = x;
                 uint32_t textColor = 0xFF000000;
                 for (int k = 0; k < 24; k += 8)
                     textColor |= ((((palette[1] >> k) & 0xFF) + ((palette[6] >> k) & 0xFF)) / 2) << k;
@@ -1819,7 +1895,21 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
     }
 }
 
-uint32_t ConsoleUI::message(std::string title, std::string text, int type, std::string labelA, std::string labelB) {
+float ConsoleUI::drawShot(const MenuItem &item, float x, float y, float h, bool draw) {
+    // Draw a save state's picture at a height, with the DS's screens side by side, returning how wide it is
+    if (!item.shotTex) return 0;
+    int screens = (item.shotHeight > item.shotWidth) ? 2 : 1;
+    float tw = item.shotWidth, th = item.shotHeight / screens, w = h * tw / th;
+    for (int i = 0; i < screens && draw; i++) {
+        // Keep filtering from reaching into the other screen
+        drawTexture(item.shotTex, 0.5f, i * th + 0.5f, tw - 1, th - 1, SCALE(x + i * (w + 4)), SCALE(y) + menuTop,
+            SCALE(w), SCALE(h));
+    }
+    return screens * w + (screens - 1) * 4;
+}
+
+uint32_t ConsoleUI::message(std::string title, std::string text, int type, std::string labelA, std::string labelB,
+    const MenuItem *shot) {
     // Define the action strings
     std::string actionB = "\x81 " + labelB + "     ";
     std::string actionA = "\x80 " + labelA;
@@ -1848,6 +1938,12 @@ uint32_t ConsoleUI::message(std::string title, std::string text, int type, std::
             j = text.find("\n", i);
             drawString(text.substr(i, j - i), SCALE(90), SCALE(124 + y), SCALE(38), palette[1]);
             i = j + 1;
+        }
+
+        // Draw a save state's picture centered in the room under the text, if given
+        if (shot) {
+            const float height = 288, end = 124 + 38 * (1 + std::count(text.begin(), text.end(), '\n'));
+            drawShot(*shot, 640 - drawShot(*shot, 0, 0, height, false) / 2, end + (648 - end - height) / 2, height);
         }
 
         // Scan for key input
@@ -2192,7 +2288,9 @@ void ConsoleUI::settingsMenu() {
         "A Button", "B Button", "Select Button", "Start Button",
         "Right Button", "Left Button", "Up Button", "Down Button",
         "R Button", "L Button", "X Button", "Y Button", "Menu Button",
-        "Fast Forward Hold", "Fast Forward Toggle", "Screen Swap Toggle", "Blow into Mic", "Pointer Touch",
+        "Fast Forward Hold", "Fast Forward Toggle", "Screen Swap Toggle",
+        "Quick Save", "Quick Restore", "New Save State", "Save State List", "Load State List",
+        "Blow into Mic", "Pointer Touch",
         "Sunlight Up", "Sunlight Down", "Green Fret", "Red Fret", "Yellow Fret", "Blue Fret",
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "High C"
     };
@@ -2509,6 +2607,286 @@ void ConsoleUI::aboutMenu() {
     while (!(menu("About", items, index, "", "", false) & defaultKeys[INPUT_B]));
 }
 
+static const char *stateWarning = "Saving and "
+    "loading states is dangerous and can lead to data loss.\nStates are also not guaranteed to "
+    "be compatible across emulator versions.\nPlease rely on in-game saving to keep your progress, "
+    "and back up .sav files\nbefore using this feature. Do you want to save the current state?";
+
+static std::string stateError(StateResult result) {
+    // Say why a state can't be loaded
+    switch (result) {
+    case STATE_FORMAT_FAIL:
+        return "The state file doesn't have a valid format.";
+    case STATE_VERSION_FAIL:
+        return "The state file isn't compatible with this version of Maelle.";
+    default:
+        return "The state file doesn't exist or couldn't be opened.";
+    }
+}
+
+void ConsoleUI::showNotice(const std::string &text, int milliseconds) {
+    // Show text over the game for a while, or stop showing it if empty
+    notice = text;
+    noticeEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+}
+
+void ConsoleUI::showBusy(const std::string &text) {
+    // Show centered text in place of a menu, which stays on screen while a state is saved or loaded
+    startFrame(palette[0]);
+    drawString(text, SCALE(640) - stringWidth(text) * SCALE(42) / 96, SCALE(340), SCALE(42), palette[1]);
+    endFrame();
+}
+
+void ConsoleUI::loadState(const std::string &path) {
+    // Load a listed state, or the quick one without a path, while the core is stopped
+    if (core->saveStates.loadState(path))
+        showNotice("State loaded", 2000);
+#ifdef STATE_DEBUG
+    debugWrite(core->debugSnapshot("right after loading a state"));
+    debugAfterLoad.store(600);
+#endif
+}
+
+void ConsoleUI::quickHotkey(bool restore) {
+    // Save or load the quick state without confirming, unless there's none yet or it can't be loaded
+    stopCore();
+    showNotice("", 0);
+    StateResult result = core->saveStates.checkState();
+    if (restore) {
+        if (result == STATE_SUCCESS)
+            loadState();
+        else
+            message("Error", stateError(result));
+    }
+    else if (result != STATE_FILE_FAIL || message("Quick Save", stateWarning, 1)) {
+        if (result == STATE_FILE_FAIL) showBusy("Saving state...");
+        if (!saveQuick())
+            message("Error", "The state couldn't be saved. The SD card might be full.");
+    }
+    startCore();
+}
+
+StateImage ConsoleUI::captureScreens() {
+    // Make a picture of the last frame shown at the DS's size, with the DS's screens one above the other; the GPU is done
+    // with it, since ending a UI frame waits for what was submitted, and the core's later frames are in other buffers
+    int width = gbaMode ? 240 : 256, height = gbaMode ? 160 : 384;
+    uint32_t *packed = gbaMode ? gbaPackedData : packedData;
+    uint32_t *hiRes = gbaMode ? nullptr : hiResData;
+
+    // The GPU can have written these frames, so drop any of them the CPU's cache has from before
+    if (packed) DCFlushRange(packed, 256 * height * sizeof(uint32_t));
+    if (hiRes) DCFlushRange(hiRes, 512 * 384 * sizeof(uint32_t));
+
+    auto pixel = [&](int x, int y) -> uint32_t {
+        // Get a pixel with red in the low byte, converting packed ones like the screen shaders do
+        if (!packed) return screenFrame[y * width + x];
+        uint32_t value = packed[y * 256 + x];
+        if (gbaMode) return Gpu::rgb5ToRgb8(value);
+        int src = x + hiResShift;
+        if (hiRes && (hiResScreens & (1 << (y / 192))) && (value & BIT(26)) && src >= 0 && src < 256) {
+            uint32_t value2 = hiRes[(y % 192) * 2 * 512 + src * 2];
+            if (value2 & 0xFC0000) value = value2;
+        }
+        return Gpu::rgb6ToRgb8(value);
+    };
+
+    StateImage image;
+    image.width = width;
+    image.height = height;
+    image.pixels.reserve(width * height * 3);
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            uint32_t color = pixel(x, y);
+            for (int k = 0; k < 24; k += 8)
+                image.pixels.push_back(color >> k);
+        }
+    }
+    return image;
+}
+
+static std::string stateAge(const std::string &name) {
+    // Say how long ago a listed state was saved, rounded down, or nothing if its date is in the future
+    std::tm date = {};
+    if (sscanf(name.c_str(), "%d-%d-%d %d-%d-%d", &date.tm_year, &date.tm_mon, &date.tm_mday, &date.tm_hour,
+            &date.tm_min, &date.tm_sec) != 6) return "";
+    date.tm_year -= 1900;
+    date.tm_mon--;
+    date.tm_isdst = -1;
+    int64_t seconds = std::difftime(std::time(nullptr), std::mktime(&date));
+    if (seconds < 0) return "";
+    if (seconds < 60) return "Just now";
+
+    // Months have 30 days here, so the last days of a year stay at 11
+    int minutes = seconds / 60, hours = minutes / 60, days = hours / 24, count;
+    const char *unit;
+    if (minutes < 60) count = minutes, unit = "minute";
+    else if (hours < 24) count = hours, unit = "hour";
+    else if (days < 30) count = days, unit = "day";
+    else if (days < 365) count = std::min(11, days / 30), unit = "month";
+    else count = days / 365, unit = "year";
+    return std::to_string(count) + " " + unit + (count == 1 ? " ago" : "s ago");
+}
+
+void ConsoleUI::readShot(MenuItem &item, const std::string &path) {
+    // Fill in an item's tags and picture from a state's file
+    StateImage image;
+    StateInfo info;
+    bool found = SaveStates::readImage(path, image, info);
+    StateResult result = core->saveStates.checkState(path);
+    if (result == STATE_SUCCESS || result == STATE_OTHER_MODE)
+        item.tags.push_back(info.gbaMode ? "GBA" : info.dsiMode ? "DSi" : "DS");
+    else
+        item.tags.push_back("Incompatible");
+    item.tags.push_back(RomTags::size(info.size));
+    if (!found) return;
+    std::vector<uint32_t> data(image.width * image.height);
+    for (size_t i = 0; i < data.size(); i++)
+        data[i] = 0xFF000000 | (image.pixels[i * 3 + 2] << 16) | (image.pixels[i * 3 + 1] << 8) | image.pixels[i * 3];
+    item.shotTex = createTexture(data.data(), image.width, image.height);
+    item.shotWidth = image.width;
+    item.shotHeight = image.height;
+}
+
+uint32_t ConsoleUI::quickMessage(std::string title, std::string text) {
+    // Ask for a confirmation with the quick state's picture, which ones from older versions don't have
+    MenuItem item("");
+    readShot(item, core->saveStates.quickPath());
+    uint32_t result = message(title, text, 1, "OK", "Back", &item);
+    releaseTexture(item.shotTex);
+    return result;
+}
+
+bool ConsoleUI::saveQuick() {
+    // Save the quick state with a picture
+#ifdef STATE_DEBUG
+    debugWrite(core->debugSnapshot("before saving a state"));
+#endif
+    StateImage image = captureScreens();
+    if (!core->saveStates.saveState("", &image)) return false;
+    showNotice("State saved", 2000);
+    return true;
+}
+
+bool ConsoleUI::warnFirstState() {
+    // Warn before saving a game's first state, quick ones included, returning whether to go on
+    if (!core->saveStates.listStates().empty() || core->saveStates.checkState() != STATE_FILE_FAIL) return true;
+    if (!message("Save State", stateWarning, 1)) return false;
+    showBusy("Saving state...");
+    return true;
+}
+
+bool ConsoleUI::saveListed(const std::string &replaced) {
+    // Save a listed state with a picture, in place of another one if given, or show an error
+#ifdef STATE_DEBUG
+    debugWrite(core->debugSnapshot("before saving a state"));
+#endif
+    if (core->saveStates.saveListed(captureScreens(), replaced)) {
+        showNotice("State saved", 2000);
+        return true;
+    }
+    message("Error", "The state couldn't be saved. The SD card might be full.");
+    return false;
+}
+
+void ConsoleUI::newStateHotkey() {
+    // Save a new listed state without opening the list
+    stopCore();
+    showNotice("", 0);
+    if (warnFirstState()) saveListed();
+    startCore();
+}
+
+bool ConsoleUI::stateMenu(bool save) {
+    // Show the game's states other than the quick one, returning whether one was saved or loaded
+    const std::string title = save ? "Save State" : "Load State";
+    int index = 0;
+    while (true) {
+        // List the states by their dates, reading the tags and pictures as they're shown
+        std::vector<std::string> names = core->saveStates.listStates();
+        if (names.empty() && !save) {
+            message(title, "There aren't any saved states for this game yet.\n"
+                "The state from Quick Save isn't listed here, and is loaded with Quick Restore.");
+            return false;
+        }
+        std::vector<MenuItem> items;
+        std::vector<std::string> labels; // What messages call them, over two lines
+        for (const std::string &name : names) {
+            // Show how long ago it was saved with the date under it, or only the date if the clock makes that unknown
+            // The date's time has colons, which file names can't have
+            std::string date = name.substr(0, 13) + ":" + name.substr(14, 2) + ":" + name.substr(17);
+            std::string age = stateAge(name);
+            items.push_back(MenuItem(age.empty() ? date : age));
+            if (!age.empty()) items.back().tags.push_back(date);
+            labels.push_back(age.empty() ? ("\n" + date) : (((age == "Just now") ? "just now" : age) + "\n(" + date + ")"));
+            items.back().shot = true;
+            items.back().load = [name](MenuItem &item) { readShot(item, core->saveStates.listedPath(name)); };
+        }
+        index = std::max(0, std::min<int>(index, items.size() - 1));
+
+        // Handle input until the list changes
+        bool listChanged = false, done = false, back = false;
+        while (!listChanged && !done && !back) {
+            uint32_t pressed = menu(title, items, index, items.empty() ? "" : "Delete", save ? "New State" : "",
+                !items.empty());
+            if (!items.empty() && items[index].load && !(pressed & (defaultKeys[INPUT_B] | defaultKeys[INPUT_START]))) {
+                // Read the chosen state's picture for the messages if the list didn't get to it yet
+                std::function<void(MenuItem&)> load;
+                load.swap(items[index].load);
+                load(items[index]);
+            }
+            if (pressed & defaultKeys[INPUT_B]) {
+                back = true;
+            }
+            else if (save && ((pressed & defaultKeys[INPUT_START]) || ((pressed & defaultKeys[INPUT_A]) && !items.empty()))) {
+                // Save a new state, or replace the chosen one if confirmed
+                bool create = (pressed & defaultKeys[INPUT_START]);
+                if (create ? !warnFirstState() : !message(title, "Do you want to "
+                    "overwrite the state from " + labels[index] + " with the current state? This can't be undone!", 1, "OK",
+                    "Back", &items[index]))
+                    continue;
+                showBusy("Saving state...");
+                done = saveListed(create ? "" : names[index]);
+            }
+            else if (items.empty()) {
+                continue;
+            }
+            else if (pressed & defaultKeys[INPUT_X]) {
+                // Delete the chosen state if confirmed
+                if (!message("Delete State", "Do you want to delete the state from " + labels[index] +
+                    "? This can't be undone!", 1, "OK", "Back", &items[index]))
+                    continue;
+                if (core->saveStates.deleteListed(names[index]))
+                    listChanged = true;
+                else
+                    message("Error", "The state couldn't be deleted.");
+            }
+            else if (pressed & defaultKeys[INPUT_A]) {
+                // Load the chosen state if it can be and it's confirmed, with a warning if it's from the other mode
+                std::string path = core->saveStates.listedPath(names[index]);
+                StateResult result = core->saveStates.checkState(path);
+                if (result != STATE_SUCCESS && result != STATE_OTHER_MODE) {
+                    message("Error", stateError(result));
+                    continue;
+                }
+                std::string warning;
+                if (result == STATE_OTHER_MODE)
+                    warning = std::string("This state was saved in ") + (core->dsiMode ? "DS" : "DSi") + " mode, and the "
+                        "game is running in " + (core->dsiMode ? "DSi" : "DS") + " mode.\nIt may not work properly.\n\n";
+                if (!message(title, warning + "Do you want to load the state from " + labels[index] +
+                    " and lose the current state? This can't be undone!", 1, "OK", "Back", &items[index]))
+                    continue;
+                showBusy("Loading state...");
+                loadState(path);
+                done = true;
+            }
+        }
+
+        // Free the pictures before listing the states again or closing the menu
+        for (MenuItem &item : items) releaseTexture(item.shotTex);
+        if (!listChanged) return done;
+    }
+}
+
 void ConsoleUI::pauseMenu() {
     // Pause the emulator
     stopCore();
@@ -2518,6 +2896,8 @@ void ConsoleUI::pauseMenu() {
         MenuItem("Resume"),
         MenuItem("Restart"),
         MenuItem("File Browser"),
+        MenuItem("Quick Save"),
+        MenuItem("Quick Restore"),
         MenuItem("Save State"),
         MenuItem("Load State")
     };
@@ -2555,64 +2935,46 @@ void ConsoleUI::pauseMenu() {
                 if (fileBrowser()) return;
                 break;
 
-            case 3: // Save State
+            case 3: // Quick Save
                 // Show a confirmation message, with extra information if a state file doesn't exist yet
-                if (!message("Save State", (core->saveStates.checkState() == STATE_FILE_FAIL) ? "Saving and "
-                    "loading states is dangerous and can lead to data loss.\nStates are also not guaranteed to "
-                    "be compatible across emulator versions.\nPlease rely on in-game saving to keep your progress, "
-                    "and back up .sav files\nbefore using this feature. Do you want to save the current state?" :
-                    "Do you want to overwrite the saved state with the current state? This can't be undone!", 1))
+                if (core->saveStates.checkState() == STATE_FILE_FAIL ? !message("Quick Save", stateWarning, 1) :
+                    !quickMessage("Quick Save", "Do you want to overwrite the saved state with the current state? "
+                    "This can't be undone!"))
                     break;
 
                 // Save the state and return to emulation if confirmed
-#ifdef STATE_DEBUG
-                debugWrite(core->debugSnapshot("before saving a state"));
-#endif
-                core->saveStates.saveState();
+                showBusy("Saving state...");
+                saveQuick();
                 startCore();
                 return;
 
-            case 4: { // Load State
+            case 4: { // Quick Restore
                 // Show a confirmation message, or an error if something went wrong
-                bool error = true;
-                std::string title, text;
-                switch (core->saveStates.checkState()) {
-                case STATE_SUCCESS:
-                    error = false;
-                    title = "Load State";
-                    text = "Do you want to load the saved state and "
-                        "lose the current state? This can't be undone!";
-                    break;
-
-                case STATE_FILE_FAIL:
-                    title = "Error";
-                    text = "The state file doesn't exist or couldn't be opened.";
-                    break;
-
-                case STATE_FORMAT_FAIL:
-                    title = "Error";
-                    text = "The state file doesn't have a valid format.";
-                    break;
-
-                case STATE_VERSION_FAIL:
-                    title = "Error";
-                    text = "The state file isn't compatible with this version of Maelle.";
+                StateResult result = core->saveStates.checkState();
+                if (result != STATE_SUCCESS) {
+                    message("Error", stateError(result));
                     break;
                 }
+                if (!quickMessage("Quick Restore", "Do you want to load the saved state and "
+                    "lose the current state? This can't be undone!"))
+                    break;
 
                 // Load the state and return to emulation if confirmed
-                if (!message(title, text, !error) || error) break;
-                core->saveStates.loadState();
-#ifdef STATE_DEBUG
-                debugWrite(core->debugSnapshot("right after loading a state"));
-                debugAfterLoad.store(600);
-#endif
+                showBusy("Loading state...");
+                loadState();
                 startCore();
                 return;
             }
 
+            case 5: // Save State
+            case 6: // Load State
+                // Open the list of states, and return to emulation if one was saved or loaded
+                if (!stateMenu(index == 5)) break;
+                startCore();
+                return;
+
 #if defined(PROFILE_EMU) || defined(PROFILE_SAMPLER)
-            case 5: { // 3D Benchmark
+            case 7: { // 3D Benchmark
                 // Re-render the paused frame's 3D with one thread on core 1, which nothing else uses while paused
                 // With the sampler, it records where rendering spends its time, shown under CPU Samples afterwards
                 struct Bench { Core *core; double ms; uint64_t px[PX_COUNT]; } bench = { core, 0, {} };
