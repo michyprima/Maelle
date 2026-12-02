@@ -126,10 +126,23 @@ Maelle should be able to run most DS and GBA games without any setup. Game Boy a
 run in GBA mode in [MiGoomba](https://github.com/michyprima/migoomba), a Goomba Color fork built into the app; their saves
 are in Goomba's packed format, which MiGoomba's `tools/goombasave.py` converts.
 
-Cheats for DS games are in the pause menu. To choose from a cheat database, put its `usrcheat.dat` in
-`sd:/wiiu/apps/maelle/cheats/`. They're kept in the same folder in a `.cht` file with the ROM's name, which can also be written
-by hand: a line with `[Name]+`, or `-` for off, then the Action Replay code. Some codes change the game until it's restarted,
-even once they're off.
+Cheats for DS games are in the pause menu, and use Action Replay codes. GBA and Game Boy cheats aren't supported.
+- To choose from a list, put a cheat database named `usrcheat.dat` in `sd:/wiiu/apps/maelle/cheats/`, then press + in the
+  Cheats screen. Maelle doesn't come with one; the best known is
+  [DeadSkullzJr's NDS(i) Cheat Database](https://gbatemp.net/threads/deadskullzjrs-nds-i-cheat-databases.488711/).
+- Each game's cheats are kept in the same folder, in a `.cht` file with the ROM's name. It can also be written by hand, with
+  an empty line between cheats:
+  ```
+  [Infinite health]+
+  # Lines like this one are notes
+  02000000 0000270F
+
+  [Max money]-
+  12001234 0000FFFF
+  ```
+  `+` is on and `-` is off. The codes above are only examples.
+- Some codes change the game until it's restarted, even once they're off.
+- Cheats can crash a game or damage its save, so back up the `.sav` file first.
 
 System files go in `sd:/wiiu/apps/maelle/bios/`, and their paths can be changed in the `maelle.ini` file:
 - DS BIOS and firmware (`bios9.bin`, `bios7.bin`, `firmware.bin`) are needed to boot the system menu, and can be dumped
