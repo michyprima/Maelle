@@ -3149,7 +3149,8 @@ void ConsoleUI::pauseMenu() {
 
                 // Save the state and return to emulation if confirmed
                 showBusy("Saving state...");
-                saveQuick();
+                if (!saveQuick())
+                    message("Error", "The state couldn't be saved. The SD card might be full.");
                 startCore();
                 return;
 
