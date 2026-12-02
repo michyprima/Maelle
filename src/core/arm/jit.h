@@ -174,7 +174,8 @@ private:
     bool arm7;
 
     // Blocks are looked up by the host address of their first halfword
-    // The ARM9 compiles code from main RAM, ITCM and its BIOS; the ARM7 from main RAM, both WRAMs and its BIOS
+    // The ARM9 compiles code from main RAM, ITCM and its BIOS; the ARM7 from main RAM, both WRAMs, its BIOS
+    // and the DSi's new WRAM block A
     // Pages of the writable regions are tracked, which is 4MB of main RAM or 16MB in DSi mode, then the rest
     JitRegion regions[6] = {};
     int regionCount = 0;

@@ -107,6 +107,9 @@ void Jit::enable(bool value) {
     if (arm7) {
         regions[regionCount++] = { mem.wram, 0x8000, true };
         regions[regionCount++] = { mem.wram7, 0x10000, true };
+        // DSiWare runs most of its ARM7 code from new WRAM block A; the others can be the DSP's, which writes to them
+        // directly
+        if (core->dsiMode) regions[regionCount++] = { mem.getNwram(0), 0x40000, true };
         regions[regionCount++] = { mem.bios7, core->dsiMode ? 0x10000U : 0x4000U, false };
         regions[regionCount++] = { mem.ndsBios7, 0x4000, false };
     }
