@@ -252,6 +252,14 @@ files only later and never past their ends, and an empty SD slot, whose commands
 chip still answer. It makes sparse images in its run folder and removes them. Any small ROM will do, since it isn't run. It
 runs in DSi mode, so the folder needs a NAND. The SD card values come from the SD specification, not a real DSi.
 
+## Save states
+
+`states.sh <DS ROM> <system files folder>` checks save states' files, on the Mac with the interpreter, and prints how many checks
+passed: the quick state and the listed ones holding the same data, a game going on the same from either, pictures reading
+back exactly, the list's order and which files it takes, states from the same second, files that aren't states or are from
+DSi mode, replacing a state without losing the old one if that fails, and deleting the last one. The ROM is run for 400
+frames in DS mode first, so it has to be a game that boots. The menus, hotkeys and taking the picture need the console.
+
 ## DSi headphones
 
 `gpio.sh <DS ROM> <system files folder>` checks the DSi's GPIO pins and the touchscreen controller's headset detection, on the
