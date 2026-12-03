@@ -259,7 +259,8 @@ private:
         int &index, std::string actionX = "", std::string actionPlus = "", std::string labelA = "OK",
         std::string actionY = "", uint32_t hiddenKeys = 0, const std::vector<std::string> *tabs = nullptr,
         int *tab = nullptr, const std::vector<std::string> *choices = nullptr, int *choice = nullptr,
-        bool actionYMarked = false);
+        bool actionYMarked = false, std::string actionMinus = "", const std::string *pill = nullptr, bool pillOn = false,
+        std::string pillAction = "");
     static uint32_t message(std::string title, std::string text, int type = 0,
         std::string labelA = "OK", std::string labelB = "Back", const MenuItem *shot = nullptr);
     static float drawShot(const MenuItem &item, float x, float y, float h, bool draw = true);

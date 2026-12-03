@@ -220,7 +220,7 @@ const uint8_t ConsoleUI::charWidths[] = {
     10, 20, 20, 8, 12, 19, 9, 30, 20, 21,
     21, 21, 12, 16, 12, 20, 17, 29, 17, 17,
     16, 9, 8, 9, 12, 40, 40, 40, 40, 40,
-    46, 46, 40
+    46, 46, 40, 40
 };
 
 void ConsoleUI::drawRectangle(float x, float y, float w, float h, uint32_t color) {
@@ -241,7 +241,7 @@ void ConsoleUI::drawString(std::string string, float x, float y, float size, uin
     uint32_t last = 0;
     for (size_t i = 0; i < string.size();) {
         uint32_t c = MenuFont::next(string, i);
-        if ((c >= 0x7F && c <= 0x86) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
+        if ((c >= 0x7F && c <= 0x87) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
             float tx = 48.0f * ((c - 32) % 10);
             float ty = 48.0f * ((c - 32) / 10);
             drawTexture(fontTexture, tx, ty, 47, 47, x + offset * size / 48, y + menuTop, size, size, true, 0, color);
@@ -343,7 +343,7 @@ int ConsoleUI::stringWidth(const std::string &string) {
     uint32_t last = 0;
     for (size_t i = 0; i < string.size();) {
         uint32_t c = MenuFont::next(string, i);
-        if ((c >= 0x7F && c <= 0x86) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
+        if ((c >= 0x7F && c <= 0x87) || (!menuFont.loaded() && c >= 0x20 && c < 0x7F)) {
             width += charWidths[c - 32];
             last = 0;
             continue;
@@ -1567,8 +1567,9 @@ bool ConsoleUI::startRom(const std::string &path) {
 uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
     int &index, std::string actionX, std::string actionPlus, std::string labelA, std::string actionY,
     uint32_t hiddenKeys, const std::vector<std::string> *tabs, int *tab, const std::vector<std::string> *choices, int *choice,
-    bool actionYMarked) {
+    bool actionYMarked, std::string actionMinus, const std::string *pill, bool pillOn, std::string pillAction) {
     // Define the action strings
+    if (actionMinus != "") actionMinus = "\x87 " + actionMinus + "     ";
     if (actionY != "") actionY = "\x7F " + actionY + "     ";
     if (actionPlus != "") actionPlus = "\x83 " + actionPlus + "     ";
     if (actionX != "") actionX = "\x82 " + actionX + "     ";
@@ -1581,16 +1582,18 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
     if (labelA == "") boundsAB = 1280;
     int boundsX = boundsBX - stringWidth(actionX) * 34 / 48;
     int boundsY = boundsX - stringWidth(actionY) * 34 / 48;
-    int boundsPlus = boundsY - stringWidth(actionPlus) * 34 / 48;
+    int boundsMinus = boundsY - stringWidth(actionMinus) * 34 / 48; // A - action comes after the + one
+    int boundsPlus = boundsMinus - stringWidth(actionPlus) * 34 / 48;
 
     // Lay out the tab names in place of the title, with L and R switching between them
     std::string actionTabs = tabs ? "\x84 Previous     \x85 Next     " : "";
 
     // A Y action for marked items comes first, before the tab actions, and only shows while a marked item is selected
-    int plusEnd = boundsY, yStart = boundsY, yEnd = boundsX;
+    int minusEnd = boundsY, yStart = boundsY, yEnd = boundsX;
     if (actionYMarked) {
-        plusEnd = boundsX;
-        boundsPlus = boundsX - stringWidth(actionPlus) * 34 / 48;
+        minusEnd = boundsX;
+        boundsMinus = boundsX - stringWidth(actionMinus) * 34 / 48;
+        boundsPlus = boundsMinus - stringWidth(actionPlus) * 34 / 48;
         yEnd = boundsPlus - stringWidth(actionTabs) * 34 / 48;
         yStart = yEnd - stringWidth(actionY) * 34 / 48;
     }
@@ -1619,6 +1622,30 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
             x += stringWidth(name) * switchSize / 48 + 2 * switchPad;
         }
         switchBounds.push_back(x);
+    }
+
+    // Lay out a pill in the same place instead, for a caller with something to show there, like the file browser's
+    // folder: a pill like the switch's, holding a smaller one with the text, filled with the accent color when it's on,
+    // and while it's off, the Y symbol and what Y does after it, since Y is the caller's button for turning it on. Text
+    // too wide for the room after the title loses its start, since a folder's end says the most, with the room for Y's
+    // hint kept either way so the text doesn't change
+    std::string pillText, pillHint = "\x7F" + (pillAction.empty() ? "" : " " + pillAction);
+    const float pillHintGap = 12; // Between the inner pill and the Y symbol
+    float pillHintWidth = pillHintGap + stringWidth(pillHint) * switchSize / 48 + switchPad;
+    float pillLeft = 0, pillRight = 1250; // The inner pill's ends, while the outer one ends at 1250
+    if (pill) {
+        if (!pillOn) pillRight -= pillHintWidth;
+        float room = 1250 - pillHintWidth - 2 * switchPad - (72 + stringWidth(title) * 42 / 48 + 40);
+        pillText = *pill;
+        if (stringWidth(pillText) * switchSize / 48 > room) {
+            while (!pillText.empty() && stringWidth("..." + pillText) * switchSize / 48 > room) {
+                // Take off a whole UTF-8 character at a time
+                pillText.erase(0, 1);
+                while (!pillText.empty() && (pillText[0] & 0xC0) == 0x80) pillText.erase(0, 1);
+            }
+            pillText = "..." + pillText;
+        }
+        pillLeft = pillRight - 2 * switchPad - stringWidth(pillText) * switchSize / 48;
     }
 
     // The chosen part is filled with the accent color, with the darker of the background and text colors on it
@@ -1688,6 +1715,17 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
                     - switchSize * 36 / 48), SCALE(switchSize), (i == *choice) ? onAccent : palette[1]);
             }
         }
+        if (pill) {
+            uint32_t onAccent = (luma(palette[0]) < luma(palette[1])) ? palette[0] : palette[1];
+            drawPill(SCALE(pillLeft), SCALE(switchTop), SCALE(1250 - pillLeft), SCALE(switchHeight), palette[2]);
+            drawPill(SCALE(pillLeft + 3), SCALE(switchTop + 3), SCALE(pillRight - pillLeft - 6), SCALE(switchHeight - 6),
+                pillOn ? palette[4] : palette[3]);
+            if (!pillOn)
+                drawString(pillHint, SCALE(pillRight + pillHintGap), SCALE(switchTop + switchHeight / 2 - switchSize / 2),
+                    SCALE(switchSize), palette[1]);
+            drawString(pillText, SCALE(pillLeft + switchPad), SCALE(switchTop + switchHeight / 2 + switchSize * 25 / 96
+                - switchSize * 36 / 48), SCALE(switchSize), pillOn ? onAccent : palette[1]);
+        }
         drawRectangle(SCALE(30), SCALE(88), SCALE(1220), lineHeight, palette[1]);
         drawRectangle(SCALE(30), SCALE(648), SCALE(1220), lineHeight, palette[1]);
         // Dev builds also show when they were built, on a second line
@@ -1699,8 +1737,8 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
             drawString(MAELLE_VERSION, SCALE(72), SCALE(667), SCALE(34), palette[1]);
         }
         showY = actionY != "" && (!actionYMarked || (!touchMode && !items.empty() && items[index].marked));
-        drawString(actionYMarked ? ((showY ? actionY : "") + actionTabs + actionPlus + actionX + actionB + actionA) :
-            (actionTabs + actionPlus + actionY + actionX + actionB + actionA), SCALE(1218), SCALE(667), SCALE(34),
+        drawString(actionYMarked ? ((showY ? actionY : "") + actionTabs + actionPlus + actionMinus + actionX + actionB + actionA) :
+            (actionTabs + actionPlus + actionMinus + actionY + actionX + actionB + actionA), SCALE(1218), SCALE(667), SCALE(34),
             palette[1], true);
 
         // Scan for key input
@@ -1757,7 +1795,8 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
         // Return button presses so they can be handled externally
         if (((pressed & defaultKeys[INPUT_A]) && !touchMode) || (pressed & defaultKeys[INPUT_B]) || (actionX != ""
             && (pressed & defaultKeys[INPUT_X])) || (actionPlus != "" && (pressed & defaultKeys[INPUT_START])) ||
-            (showY && (pressed & defaultKeys[INPUT_Y])) || (pressed & hiddenKeys)) {
+            (showY && (pressed & defaultKeys[INPUT_Y])) || (pill && (pressed & defaultKeys[INPUT_Y])) ||
+            (actionMinus != "" && (pressed & defaultKeys[INPUT_SELECT])) || (pressed & hiddenKeys)) {
             touchMode = false;
             return pressed;
         }
@@ -1816,6 +1855,12 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
             }
         }
         else { // Released
+            // Press Y for the caller if the pill was tapped
+            if (pill && touchStarted && !touchScroll && touchStart.y < 88 && touchStart.x >= pillLeft) {
+                touchStarted = false;
+                return defaultKeys[INPUT_Y];
+            }
+
             // Choose a part of the switch if it was tapped, returning nothing pressed so the caller sees the change
             if (choices && touchStarted && !touchScroll && touchStart.y < 88) {
                 // The + symbol moves to the next part
@@ -1852,8 +1897,10 @@ uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
                     return defaultKeys[INPUT_X];
                 else if (showY && touchStart.x >= yStart && touchStart.x < yEnd)
                     return defaultKeys[INPUT_Y];
-                else if (touchStart.x >= boundsPlus && touchStart.x < plusEnd)
+                else if (touchStart.x >= boundsPlus && touchStart.x < boundsMinus)
                     return defaultKeys[INPUT_START];
+                else if (actionMinus != "" && touchStart.x >= boundsMinus && touchStart.x < minusEnd)
+                    return defaultKeys[INPUT_SELECT];
             }
             touchStarted = false;
         }
@@ -2178,8 +2225,12 @@ bool ConsoleUI::fileBrowser() {
         }
 
         // Create the file browser menu
-        uint32_t pressed = menu("Maelle", files, index, "Settings", "Exit", "OK",
-            "Set Default", defaultKeys[INPUT_SELECT]);
+        // The folder shown in the top right is filled in when it's the one the browser starts in, which Y makes it
+        std::string folder = curPath.substr(basePath.size());
+        if (folder.empty()) folder = "/";
+        bool isDefault = (curPath == defaultFolder) || (curPath == basePath && defaultFolder.empty());
+        uint32_t pressed = menu("Maelle", files, index, "Settings", "Exit", "OK", "", 0, nullptr, nullptr, nullptr,
+            nullptr, false, "Options", &folder, isDefault, "Set Default");
 
         // Open the launch options, and launch what was chosen; a selected NDS or GBA ROM adds its own options, while
         // booting the system firmware is always offered, even on a folder or in an empty one
