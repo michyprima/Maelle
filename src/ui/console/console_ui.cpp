@@ -1141,19 +1141,19 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             ScreenLayout::screenSizing = swapped[ScreenLayout::screenSizing % 5];
             changed = true;
         }
-        else if (hotkeyPressed(INPUT_QUICK_SAVE, pressed, held)) {
+        else if (romLoaded() && hotkeyPressed(INPUT_QUICK_SAVE, pressed, held)) {
             stateHotkey = INPUT_QUICK_SAVE;
             showNotice("Saving state...", 1000);
         }
-        else if (hotkeyPressed(INPUT_QUICK_LOAD, pressed, held)) {
+        else if (romLoaded() && hotkeyPressed(INPUT_QUICK_LOAD, pressed, held)) {
             stateHotkey = INPUT_QUICK_LOAD;
             showNotice("Loading state...", 1000);
         }
-        else if (hotkeyPressed(INPUT_NEW_STATE, pressed, held)) {
+        else if (romLoaded() && hotkeyPressed(INPUT_NEW_STATE, pressed, held)) {
             stateHotkey = INPUT_NEW_STATE;
             showNotice("Saving state...", 1000);
         }
-        else if (hotkeyPressed(INPUT_STATE_LIST, pressed, held)) {
+        else if (romLoaded() && hotkeyPressed(INPUT_STATE_LIST, pressed, held)) {
             // Open the list of states, and go back to the game whether one was saved or loaded or not
             stopCore();
             stateMenu();
@@ -3180,21 +3180,28 @@ void ConsoleUI::pauseMenu() {
     // Pause the emulator
     stopCore();
 
-    // Define the pause menu list
-    std::vector<MenuItem> items = {
-        MenuItem("Resume"),
-        MenuItem("Restart"),
-        MenuItem("File Browser"),
-        MenuItem("Quick Save"),
-        MenuItem("Quick Load"),
-        MenuItem("Save States"),
-        MenuItem("Cheats")
+    // Define the pause menu list, with what each row does, leaving out states and cheats when the system firmware was
+    // booted without a ROM, since they belong to a game
+    std::vector<MenuItem> items;
+    std::vector<int> actions;
+    auto add = [&](const char *name, int action) {
+        items.push_back(MenuItem(name));
+        actions.push_back(action);
     };
+    add("Resume", 0);
+    add("Restart", 1);
+    add("File Browser", 2);
+    if (romLoaded()) {
+        add("Quick Save", 3);
+        add("Quick Load", 4);
+        add("Save States", 5);
+        add("Cheats", 6);
+    }
 #if defined(PROFILE_EMU) || defined(PROFILE_SAMPLER)
-    items.push_back(MenuItem("3D Benchmark"));
+    add("3D Benchmark", 7);
 #endif
 #ifdef PROFILE_SAMPLER
-    items.push_back(MenuItem("CPU Samples"));
+    add("CPU Samples", 8);
 #endif
 
     int index = 0;
@@ -3205,7 +3212,7 @@ void ConsoleUI::pauseMenu() {
         // Handle menu input
         if (pressed & defaultKeys[INPUT_A]) {
             // Handle the selected item
-            switch (index) {
+            switch (actions[index]) {
             case 0: // Resume
                 // Return to the emulator
                 startCore();

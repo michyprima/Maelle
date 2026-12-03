@@ -278,6 +278,7 @@ private:
     static void syncMenu();
     static void drawLidText(ScreenLayout *gamepad);
     static void pauseMenu();
+    static bool romLoaded() { return !ndsPath.empty() || !gbaPath.empty(); }
     static std::string notice; // Text shown over the game while a state is saved or loaded, and for a while after
     static std::chrono::steady_clock::time_point noticeEnd;
     static void showNotice(const std::string &text, int milliseconds);
