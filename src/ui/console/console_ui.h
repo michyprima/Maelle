@@ -202,6 +202,7 @@ public:
     static void initialize(int width, int height, std::string root, std::string prefix);
     static void mainLoop(MenuTouch (*specialTouch)() = nullptr, ScreenLayout *touchLayout = nullptr);
     static int setPath(std::string path);
+    static bool startRom(const std::string &path);
     static bool fileBrowser();
     static void startCore();
     static void stopCore();
@@ -295,7 +296,8 @@ private:
     static void cheatMenu();
     static void cheatDatabaseMenu();
     static const int LAUNCH_FIRMWARE = -2;
-    static int launchOptions(bool gba, bool rom);
+    static int launchOptions(bool gba, bool rom, const std::string &forward, const MenuItem *item);
+    static void createForwarder(const std::string &path, const MenuItem &item);
     static int saveTypeMenu(bool gba);
 
     static bool createCore();

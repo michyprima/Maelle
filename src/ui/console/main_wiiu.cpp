@@ -53,6 +53,7 @@
 #include <padscore/kpad.h>
 #include <padscore/wpad.h>
 #include <proc_ui/procui.h>
+#include <sysapp/args.h>
 #include <sysapp/launch.h>
 #include <camera/camera.h>
 #include <vpad/input.h>
@@ -1722,6 +1723,32 @@ void outputAudio(void *, uint8_t *buffer, int length) {
         samples[i] = (samples[i] << 16) | (samples[i] >> 16);
 }
 
+static std::string launchRom; // The ROM a forwarder asked for, from the root of the SD card, or empty
+
+static void readLaunchArg(SYSDeserializeArg *arg, void *args) {
+    // Keep the standard arguments, which the system packs inside another one (as RetroArch's Wii U port reads them)
+    if (!_SYSDeserializeStandardArg(arg, (SYSStandardArgs*)args) && !strcmp(arg->argName, "sys:pack"))
+        SYSDeserializeSysArgsFromBlock(arg->data, arg->size, readLaunchArg, args);
+}
+
+static std::string parseLaunchRom(const char *data, size_t size) {
+    // Get a ROM's path from a forwarder's argument: the app's path, a zero and the ROM's path, as RetroArch's Wii U port
+    // starts its cores; anything else that starts the app could leave its own data there, so other text is ignored
+    size_t start = strnlen(data, size) + 1;
+    if (start >= size) return "";
+    std::string path(&data[start], strnlen(&data[start], size - start));
+    std::string root = "fs:/vol/external01";
+    return path.starts_with(root + "/") ? path.substr(root.size()) : "";
+}
+
+static void readLaunchRom() {
+    // Get the ROM's path if a forwarder started the app with one, as the anchor in the system's standard arguments
+    SYSStandardArgs args = {};
+    SYSDeserializeSysArgs(readLaunchArg, &args);
+    if (args.anchorData && args.anchorSize <= 0x1000)
+        launchRom = parseLaunchRom((const char*)args.anchorData, args.anchorSize);
+}
+
 int runUi(int, void *) {
     // Initialize various things
     WHBGfxInit();
@@ -1877,7 +1904,7 @@ int runUi(int, void *) {
     AXRegisterDeviceFinalMixCallback(AX_DEVICE_TYPE_DRC, captureDrcMix);
 #endif
 
-    // Initialize the UI and open the file browser
+    // Initialize the UI
     std::string base = WHBGetSdCardMountPath();
 
     // Carry settings, states and system files over from the app's old name, once
@@ -1890,7 +1917,10 @@ int runUi(int, void *) {
     shaderTest();
 #endif
     ConsoleUI::initialize(tvWidth, tvHeight, base, base + "/wiiu/apps/maelle");
-    ConsoleUI::fileBrowser();
+
+    // Start a forwarder's ROM right away, or open the file browser if there isn't one or it didn't start
+    if (launchRom.empty() || !ConsoleUI::startRom(base + launchRom))
+        ConsoleUI::fileBrowser();
 
     // Run the emulator until it exits, then close the game while the app still has the foreground
     ConsoleUI::mainLoop(nullptr, &gpLayout);
@@ -2213,6 +2243,7 @@ extern "C" void __assert_func(const char *file, int line, const char *function, 
 
 int main() {
     ProcUIInit(OSSavesDone_ReadyToRelease);
+    readLaunchRom();
     OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI,
         [](OSContext *context) { return showCrash(context, "DSI"); });
     OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ISI,

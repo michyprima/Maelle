@@ -35,6 +35,7 @@
 #include "version.h"
 #include <coreinit/cache.h>
 #include <coreinit/core.h>
+#include <coreinit/dynload.h>
 #include <coreinit/memory.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
@@ -44,6 +45,7 @@
 // The emulator runs on its own thread, bound to the core that can run generated code
 static OSThread *emuThread = nullptr;
 #include "../nds_icon.h"
+#include "wuhb.h"
 #include "rom_tags.h"
 #include "../../core/settings.h"
 #include "../../core/file_lock.h"
@@ -78,6 +80,8 @@ extern uint8_t _binary_src_ui_console_images_folder_dark_bmp_start;
 extern uint8_t _binary_src_ui_console_images_folder_light_bmp_start;
 extern uint8_t _binary_src_ui_console_images_font_bmp_start;
 extern uint8_t _binary_src_ui_console_images_pointer_bmp_start;
+extern const uint8_t forwarder_rpx[], forwarder_rpx_end[];
+extern const uint8_t icon_tga_gz[], icon_tga_gz_end[];
 
 void *ConsoleUI::fileTextures[2];
 void *ConsoleUI::folderTextures[2];
@@ -1524,6 +1528,34 @@ int ConsoleUI::setPath(std::string path) {
     return 0;
 }
 
+bool ConsoleUI::startRom(const std::string &path) {
+    // Start a ROM without the file browser, returning whether it started
+    // The browser's last ROM is left alone, since this one wasn't chosen there
+    struct stat file;
+    bool found;
+    {
+        std::lock_guard<FileLock> guard(fileLock());
+        found = !stat(path.c_str(), &file) && S_ISREG(file.st_mode);
+    }
+    if (!found) {
+        message("Error Loading ROM", "This ROM isn't on the SD card:\n" + wrapText(path.substr(basePath.size())));
+        return false;
+    }
+
+    // Open the browser in the ROM's folder from now on, also if the ROM doesn't start
+    curPath = path.substr(0, path.rfind('/'));
+    switch (setPath(path)) {
+    case 0: // Not a ROM
+        message("Error Loading ROM", "This file isn't a ROM that Maelle can run:\n" +
+            wrapText(path.substr(basePath.size())));
+        return false;
+    case 1: // ROM failed to load, with the reason already shown
+        return false;
+    default:
+        return true;
+    }
+}
+
 uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
     int &index, std::string actionX, std::string actionPlus, std::string labelA, std::string actionY,
     uint32_t hiddenKeys, const std::vector<std::string> *tabs, int *tab, const std::vector<std::string> *choices, int *choice,
@@ -2148,7 +2180,9 @@ bool ConsoleUI::fileBrowser() {
             std::string name = files.empty() ? "" : files[index].file;
             bool gba = (name.find(".gba", name.length() - std::min<size_t>(name.length(), 4)) != std::string::npos);
             bool nds = (name.find(".nds", name.length() - std::min<size_t>(name.length(), 4)) != std::string::npos);
-            int saveSize = launchOptions(gba, gba || nds);
+            bool folder = files.empty() || files[index].iconTex == folderTextures[menuTheme];
+            int saveSize = launchOptions(gba, gba || nds, folder ? "" : (curPath + "/" + name),
+                folder ? nullptr : &files[index]);
             if (saveSize == LAUNCH_FIRMWARE) {
                 // Boot the firmware with no cartridge inserted, keeping the browser where it was if that fails
                 ndsPath = "";
@@ -3319,24 +3353,108 @@ void ConsoleUI::pauseMenu() {
     }
 }
 
-int ConsoleUI::launchOptions(bool gba, bool rom) {
+int ConsoleUI::launchOptions(bool gba, bool rom, const std::string &forward, const MenuItem *item) {
     // Show what can be launched, returning the save size to run a ROM with, LAUNCH_FIRMWARE to boot the system
     // firmware without a cartridge, or -1 to go back without launching
     std::vector<MenuItem> items;
     if (rom) items.push_back(MenuItem("Run with Save Type..."));
     items.push_back(MenuItem("Boot System Firmware"));
+    if (item) items.push_back(MenuItem("Create Forwarder"));
     int index = 0;
     while (true) {
         uint32_t pressed = menu("Launch Options", items, index);
         if (pressed & defaultKeys[INPUT_B])
             return -1;
         if (pressed & defaultKeys[INPUT_A]) {
-            if (index == (int)items.size() - 1)
+            if (index == int(rom))
                 return LAUNCH_FIRMWARE;
+            if (index > int(rom)) {
+                createForwarder(forward, *item);
+                continue;
+            }
             int saveSize = saveTypeMenu(gba);
             if (saveSize >= 0) return saveSize;
         }
     }
+}
+
+static std::string appPath() {
+    // Get where Maelle was started from on the SD card from Aroma, if it's not a temporary file sent from a PC
+    OSDynLoad_Module module;
+    int (*getPath)(char*, uint32_t) = nullptr;
+    char path[0x280] = {};
+    std::string result;
+    if (OSDynLoad_Acquire("homebrew_rpx_loader", &module) == OS_DYNLOAD_OK) {
+        if (OSDynLoad_FindExport(module, OS_DYNLOAD_EXPORT_FUNC, "RL_GetPathOfRunningExecutable", (void**)&getPath) ==
+                OS_DYNLOAD_OK && getPath(path, sizeof(path) - 1) == 0)
+            result = path;
+        OSDynLoad_Release(module);
+    }
+    std::string name = result.substr(result.rfind('/') + 1);
+    return (name.empty() || name.rfind("temp", 0) == 0) ? "wiiu/apps/maelle.wuhb" : result;
+}
+
+void ConsoleUI::createForwarder(const std::string &path, const MenuItem &item) {
+    // Make an app for the Wii U menu that starts Maelle with a ROM, named by the ROM's file with a suffix so it can't
+    // replace another app; the menu ignores files starting with a dot or an underscore
+    std::string stem = path.substr(path.rfind('/') + 1);
+    stem = stem.substr(0, stem.rfind('.'));
+    stem.erase(0, std::min(stem.find_first_not_of("._ "), stem.size()));
+    std::string file = "/wiiu/apps/" + Wuhb::shorten(stem, 100) + " - Maelle.wuhb", target = basePath + file;
+    struct stat info;
+    bool exists;
+    {
+        std::lock_guard<FileLock> guard(fileLock());
+        exists = !stat(target.c_str(), &info);
+    }
+    std::string question = exists ? "Replace the forwarder on the Wii U menu for this game?\n" :
+        "Add this game to the Wii U menu?\n";
+    if (!message("Create Forwarder", question + wrapText(item.name) +
+            "\n\nIt stops working if the ROM or Maelle is moved or renamed.", 1))
+        return;
+
+    // Use an NDS ROM's icon and publisher, or Maelle's for the others, which have none
+    std::vector<Wuhb::File> meta;
+    std::string author = "Maelle";
+    Wuhb::File icon = { "iconTex.tga.gz", std::vector<uint8_t>(icon_tga_gz, icon_tga_gz_end) };
+    if (path.ends_with(".nds")) {
+        std::lock_guard<FileLock> guard(fileLock());
+        NdsIcon banner(path);
+        if (!banner.getTitle().empty()) {
+            std::string name;
+            std::vector<std::string> tags;
+            bannerTitle(banner.getTitle(), name, tags);
+            if (!tags.empty()) author = tags[0];
+            icon = { "iconTex.tga", Wuhb::iconTga(banner.getIcon()) };
+        }
+    }
+    meta.push_back({ "meta.ini", Wuhb::metaIni(item.name, author) });
+    meta.push_back(icon);
+    std::string paths = appPath() + "\n" + path.substr(basePath.size() + 1) + "\n";
+    std::vector<uint8_t> bundle = Wuhb::build({
+        { "code", { { "root.rpx", std::vector<uint8_t>(forwarder_rpx, forwarder_rpx_end) } } },
+        { "meta", meta },
+        { "content", { { "forwarder.txt", std::vector<uint8_t>(paths.begin(), paths.end()) } } }
+    });
+
+    // Write it to another file first, so a forwarder being replaced is kept if that fails
+    bool written = false;
+    {
+        std::lock_guard<FileLock> guard(fileLock());
+        std::string temp = target + ".tmp";
+        if (FILE *out = fopen(temp.c_str(), "wb")) {
+            written = (fwrite(bundle.data(), 1, bundle.size(), out) == bundle.size());
+            written = !fclose(out) && written;
+            if (written && exists) remove(target.c_str());
+            written = written && !rename(temp.c_str(), target.c_str());
+            if (!written) remove(temp.c_str());
+        }
+    }
+    if (written)
+        message("Create Forwarder", "The game will be on the Wii U menu after closing Maelle.\n\n"
+            "To remove it, delete this file:\n" + wrapText("sd:" + file));
+    else
+        message("Create Forwarder", "The forwarder couldn't be written. Make sure the SD card isn't full or locked.");
 }
 
 int ConsoleUI::saveTypeMenu(bool gba) {
@@ -3725,6 +3843,8 @@ bool ConsoleUI::createCore() {
             });
             while (!done.load()) {
                 startFrame(palette[0]);
+                drawString("Maelle", SCALE(72), SCALE(30), SCALE(42), palette[1]);
+                drawRectangle(SCALE(30), SCALE(88), SCALE(1220), lineHeight, palette[1]);
                 int percent = Cartridge::loadPercent.load();
                 if (percent >= 0) {
                     // Show the title and percentage centered, with a full-width bar between them

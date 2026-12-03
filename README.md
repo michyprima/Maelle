@@ -80,6 +80,7 @@ It's licensed under the GPL version 3, like NooDS.
   pressing both together when remapping it
 - File browser: set a default folder (Y), open a ROM's launch options (−) to run it with a chosen save type, and find the
   last ROM played already selected (can be turned off)
+- Forwarders, which start a game from the Wii U menu with its own icon, made from a ROM's launch options (see Usage)
 - Save Location setting, to keep saves next to the ROMs or in one folder
 - Any number of save states for each game, listed newest first with a picture, besides Quick Save and Quick Load,
   which keep a single one, with optional hotkeys
@@ -162,6 +163,18 @@ System files go in `sd:/wiiu/apps/maelle/bios/`, and their paths can be changed 
 
 Save types are automatically detected, but this may not always be accurate. If you run something
 and it has issues with saving, the save type can be changed in the pause menu.
+
+### Forwarders
+A forwarder is an app on the Wii U menu that starts Maelle with a game. To make one, select a ROM in the file browser, press
+− and choose Create Forwarder. DS games keep their own name and icon; GBA and Game Boy games get their file's name and
+Maelle's icon. Forwarders are the files ending in ` - Maelle.wuhb` in `sd:/wiiu/apps/`; delete one to remove it, and make it
+again if the ROM or Maelle is moved or renamed.
+
+Other apps can start Maelle with a ROM too:
+1. Call `RPXLoader_PrepareLaunchFromSD("wiiu/apps/maelle.wuhb")` from Aroma's `librpxloader`.
+2. Call `Mocha_LaunchHomebrewWrapperEx()` from `libmocha`, with the app's path, a zero byte and the ROM's path as the
+   `SYSStandardArgsIn` argument string, and the length of it all as the size. RetroArch's Wii U port uses the same format:
+   `fs:/vol/external01/wiiu/apps/maelle.wuhb\0fs:/vol/external01/roms/game.nds`
 
 ### Syncing saves with a DSi
 Maelle Sync (`maelle-sync.nds`, in the releases next to `maelle.wuhb`) is a DSi app that syncs DS game saves between a

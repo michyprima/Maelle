@@ -60,6 +60,7 @@ export LIBPATHS := $(foreach dir,$(INCS),-L$(dir)/lib)
 export VPATH := $(foreach dir,$(SRCS) $(SLIRPSRCS) $(FAAD),$(CURDIR)/$(dir)) $(foreach dir,$(DATA),$(CURDIR)/$(dir))
 export FAADINCLUDE := -I$(CURDIR)/$(FAAD)
 export MIGOOMBAGBA := $(CURDIR)/$(MIGOOMBA)/migoomba_maelle.gba
+export FORWARDER := $(CURDIR)/src/ui/console/forwarder
 export SLIRPINCLUDE := -I$(CURDIR)/$(SLIRP)/src -I$(CURDIR)/$(SLIRP)/glib -I$(CURDIR)/$(SLIRP)/wiiu
 export INCLUDE := $(foreach dir,$(SRCS),-I$(CURDIR)/$(dir)) $(foreach dir,$(INCS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
 
@@ -69,7 +70,7 @@ export FAADOFILES := $(patsubst %.c,%.o,$(notdir $(wildcard $(FAAD)/*.c)))
 BMPFILES := $(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.bmp)))
 GSHFILES := $(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.gsh)))
 export OFILES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(FAADOFILES) $(BMPFILES:.bmp=.o) $(addsuffix .o,$(GSHFILES)) \
-    migoomba_maelle.gba.o
+    migoomba_maelle.gba.o forwarder.rpx.o icon.tga.gz.o
 
 .PHONY: $(BUILD) migoomba
 all: $(BUILD)
@@ -114,6 +115,20 @@ $(FAADOFILES): %.o: %.c
 	@$(bin2o)
 
 migoomba_maelle.gba.o: $(MIGOOMBAGBA)
+	@echo $(notdir $<)
+	@$(bin2o)
+
+# The program in the forwarders Maelle makes, with its own flags so variant builds don't change it
+forwarder.elf: $(FORWARDER)/forwarder.cpp
+	@echo $(notdir $<)
+	@$(CXX) -O2 -Wall -Wextra -ffunction-sections $(MACHDEP) -D__WIIU__ -D__WUT__ -I$(WUT_ROOT)/include $< $(RPXSPECS) \
+		-L$(WUT_ROOT)/lib -lwut -o $@
+
+forwarder.rpx.o: forwarder.rpx
+	@echo $(notdir $<)
+	@$(bin2o)
+
+icon.tga.gz.o: $(FORWARDER)/icon.tga.gz
 	@echo $(notdir $<)
 	@$(bin2o)
 
