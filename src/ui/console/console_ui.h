@@ -53,8 +53,7 @@ enum MenuInputs {
     INPUT_QUICK_SAVE,
     INPUT_QUICK_LOAD,
     INPUT_NEW_STATE,
-    INPUT_SAVE_STATE,
-    INPUT_LOAD_STATE,
+    INPUT_STATE_LIST,
     INPUT_MIC_BLOW,
     INPUT_POINTER_TOUCH,
     INPUT_SUN_UP,
@@ -256,7 +255,7 @@ private:
     static void drawPill(float x, float y, float w, float h, uint32_t color);
 
     static uint32_t menu(std::string title, std::vector<MenuItem> &items,
-        int &index, std::string actionX = "", std::string actionPlus = "", bool actionOk = true,
+        int &index, std::string actionX = "", std::string actionPlus = "", std::string labelA = "OK",
         std::string actionY = "", uint32_t hiddenKeys = 0, const std::vector<std::string> *tabs = nullptr,
         int *tab = nullptr, const std::vector<std::string> *choices = nullptr, int *choice = nullptr,
         bool actionYMarked = false);
@@ -291,7 +290,7 @@ private:
     static bool warnFirstState();
     static bool saveListed(const std::string &replaced = "");
     static void newStateHotkey();
-    static bool stateMenu(bool save);
+    static bool stateMenu();
     static std::string wrapText(const std::string &text);
     static void cheatMenu();
     static void cheatDatabaseMenu();

@@ -426,8 +426,7 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyQuickSave", &keyBinds[INPUT_QUICK_SAVE], false, true),
         Setting("keyQuickLoad", &keyBinds[INPUT_QUICK_LOAD], false, true),
         Setting("keyNewState", &keyBinds[INPUT_NEW_STATE], false, true),
-        Setting("keySaveState", &keyBinds[INPUT_SAVE_STATE], false, true),
-        Setting("keyLoadState", &keyBinds[INPUT_LOAD_STATE], false, true),
+        Setting("keyStateList", &keyBinds[INPUT_STATE_LIST], false, true),
         Setting("keyMicBlow", &keyBinds[INPUT_MIC_BLOW], false, true),
         Setting("keyPointerTouch", &keyBinds[INPUT_POINTER_TOUCH], false, true),
         Setting("keySunUp", &keyBinds[INPUT_SUN_UP], false, true),
@@ -439,8 +438,7 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyQuickSaveCombo", &keyCombos[INPUT_QUICK_SAVE - INPUT_MENU], false, true),
         Setting("keyQuickLoadCombo", &keyCombos[INPUT_QUICK_LOAD - INPUT_MENU], false, true),
         Setting("keyNewStateCombo", &keyCombos[INPUT_NEW_STATE - INPUT_MENU], false, true),
-        Setting("keySaveStateCombo", &keyCombos[INPUT_SAVE_STATE - INPUT_MENU], false, true),
-        Setting("keyLoadStateCombo", &keyCombos[INPUT_LOAD_STATE - INPUT_MENU], false, true),
+        Setting("keyStateListCombo", &keyCombos[INPUT_STATE_LIST - INPUT_MENU], false, true),
         Setting("keyMicBlowCombo", &keyCombos[INPUT_MIC_BLOW - INPUT_MENU], false, true),
         Setting("keyPointerTouchCombo", &keyCombos[INPUT_POINTER_TOUCH - INPUT_MENU], false, true),
         Setting("keySunUpCombo", &keyCombos[INPUT_SUN_UP - INPUT_MENU], false, true),
@@ -1143,10 +1141,10 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             stateHotkey = INPUT_NEW_STATE;
             showNotice("Saving state...", 1000);
         }
-        else if (hotkeyPressed(INPUT_SAVE_STATE, pressed, held) || hotkeyPressed(INPUT_LOAD_STATE, pressed, held)) {
-            // Open a list of states, and go back to the game whether one was saved or loaded or not
+        else if (hotkeyPressed(INPUT_STATE_LIST, pressed, held)) {
+            // Open the list of states, and go back to the game whether one was saved or loaded or not
             stopCore();
-            stateMenu(hotkeyPressed(INPUT_SAVE_STATE, pressed, held));
+            stateMenu();
             startCore();
         }
     }
@@ -1527,20 +1525,20 @@ int ConsoleUI::setPath(std::string path) {
 }
 
 uint32_t ConsoleUI::menu(std::string title, std::vector<MenuItem> &items,
-    int &index, std::string actionX, std::string actionPlus, bool actionOk, std::string actionY, uint32_t hiddenKeys,
-    const std::vector<std::string> *tabs, int *tab, const std::vector<std::string> *choices, int *choice,
+    int &index, std::string actionX, std::string actionPlus, std::string labelA, std::string actionY,
+    uint32_t hiddenKeys, const std::vector<std::string> *tabs, int *tab, const std::vector<std::string> *choices, int *choice,
     bool actionYMarked) {
     // Define the action strings
     if (actionY != "") actionY = "\x7F " + actionY + "     ";
     if (actionPlus != "") actionPlus = "\x83 " + actionPlus + "     ";
     if (actionX != "") actionX = "\x82 " + actionX + "     ";
-    std::string actionB = actionOk ? "\x81 Back     " : "\x81 Back";
-    std::string actionA = actionOk ? "\x80 OK" : "";
+    std::string actionB = (labelA != "") ? "\x81 Back     " : "\x81 Back";
+    std::string actionA = (labelA != "") ? "\x80 " + labelA : "";
 
     // Calculate touch bounds for the action buttons, with Back reaching the edge if it's the last one
     int boundsAB = 1218 - (stringWidth(actionA) + 2.5f * stringWidth(" ")) * 34 / 48;
     int boundsBX = boundsAB - stringWidth(actionB) * 34 / 48;
-    if (!actionOk) boundsAB = 1280;
+    if (labelA == "") boundsAB = 1280;
     int boundsX = boundsBX - stringWidth(actionX) * 34 / 48;
     int boundsY = boundsX - stringWidth(actionY) * 34 / 48;
     int boundsPlus = boundsY - stringWidth(actionPlus) * 34 / 48;
@@ -2140,7 +2138,7 @@ bool ConsoleUI::fileBrowser() {
         }
 
         // Create the file browser menu
-        uint32_t pressed = menu("Maelle", files, index, "Settings", "Exit", true,
+        uint32_t pressed = menu("Maelle", files, index, "Settings", "Exit", "OK",
             "Set Default", defaultKeys[INPUT_SELECT]);
 
         // Open the launch options, and launch what was chosen; a selected NDS or GBA ROM adds its own options, while
@@ -2315,7 +2313,7 @@ void ConsoleUI::settingsMenu() {
         "Right Button", "Left Button", "Up Button", "Down Button",
         "R Button", "L Button", "X Button", "Y Button", "Menu Button",
         "Fast Forward Hold", "Fast Forward Toggle", "Screen Swap Toggle",
-        "Quick Save", "Quick Load", "New Save State", "Save State List", "Load State List",
+        "Quick Save", "Quick Load", "New Save State", "Save States",
         "Blow into Mic", "Pointer Touch",
         "Sunlight Up", "Sunlight Down", "Green Fret", "Red Fret", "Yellow Fret", "Blue Fret",
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "High C"
@@ -2479,7 +2477,7 @@ void ConsoleUI::settingsMenu() {
         bool switchable = Settings::gameRunning() && shown != TAB_MAELLE;
         bool gameTab = switchable && forGame;
         int mode = forGame;
-        uint32_t pressed = menu("Settings", settings, index, (shown == TAB_CONTROLS) ? "Clear" : "", "", true,
+        uint32_t pressed = menu("Settings", settings, index, (shown == TAB_CONTROLS) ? "Clear" : "", "", "OK",
             gameTab ? "Use All Games" : "", switchable ? defaultKeys[INPUT_START] : 0, &tabs, &tab,
             switchable ? &modes : nullptr, &mode, true);
         int input = (shown == TAB_CONTROLS) ? inputRows[index] : -1;
@@ -2525,7 +2523,7 @@ void ConsoleUI::settingsMenu() {
                 for (int i = 0; i < (int)choices.size(); i++)
                     items.push_back(MenuItem(choices[i], (i == *value % values[index].second) ? "\x86" : ""));
                 int choice = *value % values[index].second;
-                if (menu(settings[index].name, items, choice, "", "", true) & defaultKeys[INPUT_A])
+                if (menu(settings[index].name, items, choice, "", "", "OK") & defaultKeys[INPUT_A])
                     *value = choice;
             }
             else if (value) {
@@ -2641,7 +2639,7 @@ void ConsoleUI::aboutMenu() {
     // Leave the gap and the dedication at the end without lines under them
     items[items.size() - 2].separator = items.back().separator = false;
     int index = 0;
-    while (!(menu("About", items, index, "", "", false) & defaultKeys[INPUT_B]));
+    while (!(menu("About", items, index, "", "", "") & defaultKeys[INPUT_B]));
 }
 
 static const char *stateWarning = "Saving and "
@@ -2833,18 +2831,12 @@ void ConsoleUI::newStateHotkey() {
     startCore();
 }
 
-bool ConsoleUI::stateMenu(bool save) {
+bool ConsoleUI::stateMenu() {
     // Show the game's states other than the quick one, returning whether one was saved or loaded
-    const std::string title = save ? "Save State" : "Load State";
     int index = 0;
     while (true) {
         // List the states by their dates, reading the tags and pictures as they're shown
         std::vector<std::string> names = core->saveStates.listStates();
-        if (names.empty() && !save) {
-            message(title, "There aren't any saved states for this game yet.\n"
-                "The state from Quick Save isn't listed here, and is loaded with Quick Load.");
-            return false;
-        }
         std::vector<MenuItem> items;
         std::vector<std::string> labels; // What messages call them, over two lines
         for (const std::string &name : names) {
@@ -2863,8 +2855,8 @@ bool ConsoleUI::stateMenu(bool save) {
         // Handle input until the list changes
         bool listChanged = false, done = false, back = false;
         while (!listChanged && !done && !back) {
-            uint32_t pressed = menu(title, items, index, items.empty() ? "" : "Delete", save ? "New State" : "",
-                !items.empty());
+            uint32_t pressed = menu("Save States", items, index, items.empty() ? "" : "Delete", "New State",
+                items.empty() ? "" : "Load", items.empty() ? "" : "Overwrite");
             if (!items.empty() && items[index].load && !(pressed & (defaultKeys[INPUT_B] | defaultKeys[INPUT_START]))) {
                 // Read the chosen state's picture for the messages if the list didn't get to it yet
                 std::function<void(MenuItem&)> load;
@@ -2874,18 +2866,22 @@ bool ConsoleUI::stateMenu(bool save) {
             if (pressed & defaultKeys[INPUT_B]) {
                 back = true;
             }
-            else if (save && ((pressed & defaultKeys[INPUT_START]) || ((pressed & defaultKeys[INPUT_A]) && !items.empty()))) {
-                // Save a new state, or replace the chosen one if confirmed
-                bool create = (pressed & defaultKeys[INPUT_START]);
-                if (create ? !warnFirstState() : !message(title, "Do you want to "
-                    "overwrite the state from " + labels[index] + " with the current state? This can't be undone!", 1, "OK",
-                    "Back", &items[index]))
-                    continue;
+            else if (pressed & defaultKeys[INPUT_START]) {
+                // Save a new state
+                if (!warnFirstState()) continue;
                 showBusy("Saving state...");
-                done = saveListed(create ? "" : names[index]);
+                done = saveListed();
             }
             else if (items.empty()) {
                 continue;
+            }
+            else if (pressed & defaultKeys[INPUT_Y]) {
+                // Replace the chosen state if confirmed
+                if (!message("Overwrite State", "Do you want to overwrite the state from " + labels[index] +
+                    " with the current state? This can't be undone!", 1, "OK", "Back", &items[index]))
+                    continue;
+                showBusy("Saving state...");
+                done = saveListed(names[index]);
             }
             else if (pressed & defaultKeys[INPUT_X]) {
                 // Delete the chosen state if confirmed
@@ -2909,7 +2905,7 @@ bool ConsoleUI::stateMenu(bool save) {
                 if (result == STATE_OTHER_MODE)
                     warning = std::string("This state was saved in ") + (core->dsiMode ? "DS" : "DSi") + " mode, and the "
                         "game is running in " + (core->dsiMode ? "DSi" : "DS") + " mode.\nIt may not work properly.\n\n";
-                if (!message(title, warning + "Do you want to load the state from " + labels[index] +
+                if (!message("Load State", warning + "Do you want to load the state from " + labels[index] +
                     " and lose the current state? This can't be undone!", 1, "OK", "Back", &items[index]))
                     continue;
                 showBusy("Loading state...");
@@ -2967,7 +2963,7 @@ void ConsoleUI::cheatMenu() {
         for (const ARCheat &cheat : replay.cheats)
             items.push_back(MenuItem(fitString(cheat.name, 960 * 48 / 38), cheat.enabled ? "On" : "Off"));
         index = std::min<int>(index, items.size() - 1);
-        uint32_t pressed = menu("Cheats", items, index, "Delete", "Add", true, "Info");
+        uint32_t pressed = menu("Cheats", items, index, "Delete", "Add", "OK", "Info");
         ARCheat &cheat = replay.cheats[index];
 
         if (pressed & defaultKeys[INPUT_B]) {
@@ -3068,7 +3064,7 @@ void ConsoleUI::cheatDatabaseMenu() {
                 items[i].setting = (entries[i].cheat < 0) ? ">" :
                     (find(database.cheats[entries[i].cheat]) != replay.cheats.end()) ? "Added" : "";
             uint32_t pressed = menu((category < 0) ? "Add Cheats" : fitString(database.categories[category].name,
-                1130 * 48 / 42), items, index, "", "", true, "Info");
+                1130 * 48 / 42), items, index, "", "", "OK", "Info");
             const Entry &entry = entries[index];
 
             if (pressed & defaultKeys[INPUT_B]) {
@@ -3149,8 +3145,7 @@ void ConsoleUI::pauseMenu() {
         MenuItem("File Browser"),
         MenuItem("Quick Save"),
         MenuItem("Quick Load"),
-        MenuItem("Save State"),
-        MenuItem("Load State"),
+        MenuItem("Save States"),
         MenuItem("Cheats")
     };
 #if defined(PROFILE_EMU) || defined(PROFILE_SAMPLER)
@@ -3219,20 +3214,19 @@ void ConsoleUI::pauseMenu() {
                 return;
             }
 
-            case 5: // Save State
-            case 6: // Load State
+            case 5: // Save States
                 // Open the list of states, and return to emulation if one was saved or loaded
-                if (!stateMenu(index == 5)) break;
+                if (!stateMenu()) break;
                 startCore();
                 return;
 
-            case 7: // Cheats
+            case 6: // Cheats
                 // Open the list of cheats, which take effect once the game goes on
                 cheatMenu();
                 break;
 
 #if defined(PROFILE_EMU) || defined(PROFILE_SAMPLER)
-            case 8: { // 3D Benchmark
+            case 7: { // 3D Benchmark
                 // Re-render the paused frame's 3D with one thread on core 1, which nothing else uses while paused
                 // With the sampler, it records where rendering spends its time, shown under CPU Samples afterwards
                 struct Bench { Core *core; double ms; uint64_t px[PX_COUNT]; } bench = { core, 0, {} };
