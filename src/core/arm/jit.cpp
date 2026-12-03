@@ -23,6 +23,7 @@
 #include <coreinit/core.h>
 
 #include "../core.h"
+#include "../hle/hle_math.h"
 #include "../emu_profile.h"
 #include "../file_lock.h"
 
@@ -296,7 +297,7 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
     JS_START(reuseStart);
     for (size_t i = 0; page >= 0 && i < pages[page].blocks.size(); i++) {
         JitBlock *other = pages[page].blocks[i];
-        if (other->thumb != thumb || !other->code || host <= other->start || host >= other->end) continue;
+        if (other->hle || other->thumb != thumb || !other->code || host <= other->start || host >= other->end) continue;
         size_t skip = (host - other->start) / step;
         if ((host - other->start) % step || other->address + skip * step != address) continue;
         if (void *code = generateEntry(block, other, skip)) {
@@ -317,6 +318,17 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
     uint8_t *ptr = host;
     JitInstr decoded[MAX_INSTRS];
     int count = 0;
+
+    // A routine that can run natively is a single instruction, covering all its code so writes there still reach the block
+    if (!arm7 && !thumb && codeFast && !testing && !block->code && (address >> 24) == 0x02) {
+        int id = HleMath::find(host, pageEnd - host);
+        if (id >= 0) {
+            block->hle = true;
+            decoded[count].opcode = HleMath::OPCODE | id;
+            decoded[count++].arm = &Interpreter::hleMath;
+            ptr = pageEnd = host + HleMath::size(id);
+        }
+    }
     while (!block->code && ptr < pageEnd && count < MAX_INSTRS) {
         JitInstr &instr = decoded[count++];
         if (thumb) {

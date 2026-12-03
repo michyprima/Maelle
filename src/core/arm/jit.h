@@ -115,6 +115,7 @@ struct JitBlock {
     std::vector<std::pair<JitBlock*, uint32_t*>> incoming; // Linked jumps to this block, and their blocks
     int linkedPos = -1; // Position in the list of blocks with linked jumps, or -1 if it's not there
     uint8_t afterFetch = 0; // Offset in the code past a check that the code cache holds only the first line, or 0
+    bool hle = false; // Whether its only instruction stands for a whole routine, see hle_math.cpp
     bool exact = false; // Whether it checks whether to stop after every instruction, even with fast timing
 
     static void *operator new(size_t size);
