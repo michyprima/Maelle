@@ -6,6 +6,8 @@ APP_NAME := Maelle
 APP_SHORTNAME := Maelle
 APP_AUTHOR := michyprima, Hydr8gon
 APP_ICON := ../icon/icon-wiiu.png
+APP_TV_SPLASH := ../icon/splash-tv-1280x720.png
+APP_DRC_SPLASH := ../icon/splash-drc-854x480.png
 
 include $(DEVKITPRO)/wut/share/wut_rules
 
