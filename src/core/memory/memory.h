@@ -120,6 +120,7 @@ public:
     uint16_t readScfgClk() { return scfgClk; }
     bool fastArm9();
     void updateDsiTiming();
+    int arm9Cost = 0; // What generated code with fast timing charges a cycle of the 133MHz ARM9, in 256ths, or 0 for half
     bool fullSpeedArm9 = false; // Whether a DS title's ARM9 counts its cycles as on the DSi, see CartridgeNds::loadRom
     uint32_t readKeyTable(int i, bool dsiCart = false);
     uint16_t readScfgMc();

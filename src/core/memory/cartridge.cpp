@@ -808,6 +808,11 @@ bool CartridgeNds::loadRom() {
     core->memory.fullSpeedArm9 = ((romCode & 0xFFFFFF) == 0x374D59); // YM7, any region
     core->memory.updateDsiTiming();
 
+    // The same goes for DSi software at 133MHz, whose ARM9 still counts cached code at half its speed; Hero of Sparta's
+    // minotaur fight ran at 20 updates a second, where a DSi has no slowdown. At 3/4 of the cost it's around 26 to 28;
+    // at 60% it's 30, but the Wii U dropped to 53 fps, and lighter scenes update 60 times a second instead of 30
+    core->memory.arm9Cost = ((romCode & 0xFFFFFF) == 0x48344B) ? 96 : 0; // K4H, any region
+
     // ROM dumps don't provide a chip ID, so make one up from the ROM's size like melonDS, marking DSi titles with a
     // region; the DSi menu doesn't show a card whose ID doesn't fit it
     uint32_t size = std::max(romMask + 1, 0x100000U);

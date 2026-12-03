@@ -63,6 +63,7 @@ public:
     // D-form instructions
     void d(int op, int rt, int ra, int32_t imm) { emit((op << 26) | (rt << 21) | (ra << 16) | (imm & 0xFFFF)); }
     void addi(int rt, int ra, int32_t si) { d(14, rt, ra, si); }
+    void mulli(int rt, int ra, int32_t si) { d(7, rt, ra, si); }
     void li(int rt, int32_t si) { d(14, rt, 0, si); }
     void lis(int rt, int32_t si) { d(15, rt, 0, si); }
     void ori(int ra, int rs, uint32_t ui) { d(24, rs, ra, ui); }
@@ -456,7 +457,15 @@ void Jit::emitStubs(PpcEmitter &e) {
             else if (half == 2) {
                 // Fast timing doesn't need the odd half cycle; an instruction that rounds down to no time is fine,
                 // since a loop always has a taken branch, which takes at least one
-                e.rlwinm(3, 3, 31, 1, 31);
+                // A title's own cost is rounded to the nearest, so a taken branch's 3 cycles still take a tick
+                if (int cost = core->memory.arm9Cost) {
+                    e.mulli(3, 3, cost);
+                    e.addi(3, 3, 128);
+                    e.rlwinm(3, 3, 24, 8, 31);
+                }
+                else {
+                    e.rlwinm(3, 3, 31, 1, 31);
+                }
             }
             else if (half) {
                 // Keep an odd half cycle for the next instruction, like the interpreter
