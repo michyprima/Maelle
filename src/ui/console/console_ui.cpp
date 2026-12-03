@@ -423,7 +423,7 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyFastToggle", &keyBinds[INPUT_FAST_TOGG], false, true),
         Setting("keyScreenSwap", &keyBinds[INPUT_SCRN_SWAP], false, true),
         Setting("keyQuickSave", &keyBinds[INPUT_QUICK_SAVE], false, true),
-        Setting("keyQuickRestore", &keyBinds[INPUT_QUICK_RESTORE], false, true),
+        Setting("keyQuickLoad", &keyBinds[INPUT_QUICK_LOAD], false, true),
         Setting("keyNewState", &keyBinds[INPUT_NEW_STATE], false, true),
         Setting("keySaveState", &keyBinds[INPUT_SAVE_STATE], false, true),
         Setting("keyLoadState", &keyBinds[INPUT_LOAD_STATE], false, true),
@@ -436,7 +436,7 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyFastToggleCombo", &keyCombos[INPUT_FAST_TOGG - INPUT_MENU], false, true),
         Setting("keyScreenSwapCombo", &keyCombos[INPUT_SCRN_SWAP - INPUT_MENU], false, true),
         Setting("keyQuickSaveCombo", &keyCombos[INPUT_QUICK_SAVE - INPUT_MENU], false, true),
-        Setting("keyQuickRestoreCombo", &keyCombos[INPUT_QUICK_RESTORE - INPUT_MENU], false, true),
+        Setting("keyQuickLoadCombo", &keyCombos[INPUT_QUICK_LOAD - INPUT_MENU], false, true),
         Setting("keyNewStateCombo", &keyCombos[INPUT_NEW_STATE - INPUT_MENU], false, true),
         Setting("keySaveStateCombo", &keyCombos[INPUT_SAVE_STATE - INPUT_MENU], false, true),
         Setting("keyLoadStateCombo", &keyCombos[INPUT_LOAD_STATE - INPUT_MENU], false, true),
@@ -1076,7 +1076,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             if (stateHotkey == INPUT_NEW_STATE)
                 newStateHotkey();
             else
-                quickHotkey(stateHotkey == INPUT_QUICK_RESTORE);
+                quickHotkey(stateHotkey == INPUT_QUICK_LOAD);
             stateHotkey = -1;
         }
         else if (hotkeyPressed(INPUT_MENU, pressed, held)) {
@@ -1111,8 +1111,8 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             stateHotkey = INPUT_QUICK_SAVE;
             showNotice("Saving state...", 1000);
         }
-        else if (hotkeyPressed(INPUT_QUICK_RESTORE, pressed, held)) {
-            stateHotkey = INPUT_QUICK_RESTORE;
+        else if (hotkeyPressed(INPUT_QUICK_LOAD, pressed, held)) {
+            stateHotkey = INPUT_QUICK_LOAD;
             showNotice("Loading state...", 1000);
         }
         else if (hotkeyPressed(INPUT_NEW_STATE, pressed, held)) {
@@ -2291,7 +2291,7 @@ void ConsoleUI::settingsMenu() {
         "Right Button", "Left Button", "Up Button", "Down Button",
         "R Button", "L Button", "X Button", "Y Button", "Menu Button",
         "Fast Forward Hold", "Fast Forward Toggle", "Screen Swap Toggle",
-        "Quick Save", "Quick Restore", "New Save State", "Save State List", "Load State List",
+        "Quick Save", "Quick Load", "New Save State", "Save State List", "Load State List",
         "Blow into Mic", "Pointer Touch",
         "Sunlight Up", "Sunlight Down", "Green Fret", "Red Fret", "Yellow Fret", "Blue Fret",
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "High C"
@@ -2818,7 +2818,7 @@ bool ConsoleUI::stateMenu(bool save) {
         std::vector<std::string> names = core->saveStates.listStates();
         if (names.empty() && !save) {
             message(title, "There aren't any saved states for this game yet.\n"
-                "The state from Quick Save isn't listed here, and is loaded with Quick Restore.");
+                "The state from Quick Save isn't listed here, and is loaded with Quick Load.");
             return false;
         }
         std::vector<MenuItem> items;
@@ -3101,7 +3101,7 @@ void ConsoleUI::pauseMenu() {
         MenuItem("Restart"),
         MenuItem("File Browser"),
         MenuItem("Quick Save"),
-        MenuItem("Quick Restore"),
+        MenuItem("Quick Load"),
         MenuItem("Save State"),
         MenuItem("Load State"),
         MenuItem("Cheats")
@@ -3154,14 +3154,14 @@ void ConsoleUI::pauseMenu() {
                 startCore();
                 return;
 
-            case 4: { // Quick Restore
+            case 4: { // Quick Load
                 // Show a confirmation message, or an error if something went wrong
                 StateResult result = core->saveStates.checkState();
                 if (result != STATE_SUCCESS) {
                     message("Error", stateError(result));
                     break;
                 }
-                if (!quickMessage("Quick Restore", "Do you want to load the saved state and "
+                if (!quickMessage("Quick Load", "Do you want to load the saved state and "
                     "lose the current state? This can't be undone!"))
                     break;
 

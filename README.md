@@ -81,7 +81,7 @@ It's licensed under the GPL version 3, like NooDS.
 - File browser: set a default folder (Y), open a ROM's launch options (−) to run it with a chosen save type, and find the
   last ROM played already selected (can be turned off)
 - Save Location setting, to keep saves next to the ROMs or in one folder
-- Any number of save states for each game, listed newest first with a picture, besides Quick Save and Quick Restore,
+- Any number of save states for each game, listed newest first with a picture, besides Quick Save and Quick Load,
   which keep a single one, with optional hotkeys
 - Cheats screen in the pause menu for DS games, to turn Action Replay codes on and off while playing and add them from a
   `usrcheat.dat` database
