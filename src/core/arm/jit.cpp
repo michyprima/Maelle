@@ -290,12 +290,15 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
     // checks after every instruction like the interpreter does, so its time and what it sees stay the same
     block->exact = arm7 ? address < 0x10000 : uintptr_t(host - core->memory.ndsBios9) < 0x8000;
 
+    // Look for a routine that can run natively, see hle_math.cpp; a loop's can start in the middle of another block
+    int hle = (!arm7 && !thumb && codeFast && !testing && (address >> 24) == 0x02) ? HleMath::find(core, address) : -1;
+
     // If this starts in the middle of a block with generated code, reuse that block's code from there
     // Its instructions are the same, so only a small entry point is needed instead of another copy
     int page = pageIndex(host);
     uint32_t step = thumb ? 2 : 4;
     JS_START(reuseStart);
-    for (size_t i = 0; page >= 0 && i < pages[page].blocks.size(); i++) {
+    for (size_t i = 0; page >= 0 && hle < 0 && i < pages[page].blocks.size(); i++) {
         JitBlock *other = pages[page].blocks[i];
         if (other->hle || other->thumb != thumb || !other->code || host <= other->start || host >= other->end) continue;
         size_t skip = (host - other->start) / step;
@@ -320,14 +323,11 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
     int count = 0;
 
     // A routine that can run natively is a single instruction, covering all its code so writes there still reach the block
-    if (!arm7 && !thumb && codeFast && !testing && !block->code && (address >> 24) == 0x02) {
-        int id = HleMath::find(host, pageEnd - host);
-        if (id >= 0) {
-            block->hle = true;
-            decoded[count].opcode = HleMath::OPCODE | id;
-            decoded[count++].arm = &Interpreter::hleMath;
-            ptr = pageEnd = host + HleMath::size(id);
-        }
+    if (hle >= 0) {
+        block->hle = true;
+        decoded[count].opcode = HleMath::OPCODE | hle;
+        decoded[count++].arm = &Interpreter::hleMath;
+        ptr = pageEnd = host + HleMath::size(hle);
     }
     while (!block->code && ptr < pageEnd && count < MAX_INSTRS) {
         JitInstr &instr = decoded[count++];

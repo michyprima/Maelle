@@ -21,11 +21,13 @@
 
 #include <cstdint>
 
+class Core;
+
 // Finds copies of common math routines in ARM9 code, which Interpreter::hleMath runs natively
 namespace HleMath {
     // An undefined instruction that stands for a routine in compiled blocks, with its number in the low bits
     const uint32_t OPCODE = 0xE7F000F0;
 
-    int find(const uint8_t *code, uint32_t size);
+    int find(Core *core, uint32_t address);
     uint32_t size(int id);
 }

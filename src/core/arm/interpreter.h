@@ -58,6 +58,7 @@ public:
     static bool runArm7Behind(Core &core);
     static void stepArm7(Core &core);
     int hleMath(uint32_t opcode);
+    int hleSkin();
 
     uint16_t getOpcode16();
     uint32_t getOpcode32();
