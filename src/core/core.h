@@ -233,6 +233,7 @@ public:
 
     Atomic32<bool> running;
     Atomic32<bool> restartRequested; // Set when the DSi asks to be reset, for frontends to create a new core
+    Atomic32<bool> powerOffRequested; // Set when the system turns its power off, for frontends to close the core
 
     // Main RAM a DSi reset left for the next core, which then starts from the DSi menu in DSi mode: a reset doesn't clear
     // main RAM, and the launcher parameters left at 2000300h tell the menu to skip its warning screen, or what to launch

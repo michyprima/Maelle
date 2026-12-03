@@ -975,6 +975,12 @@ int main(int argc, char **argv) {
             break;
         }
 #endif
+        if (core->powerOffRequested.load()) {
+            // The system turning its power off ends the run, as it closes the game on the console
+            printf("power off at frame %d\n", i);
+            frames = i + 1;
+            break;
+        }
         if (core->restartRequested.load()) {
             // Say whether the console would start the DSi menu with the RAM kept, and save that RAM for a resetram= run
             bool menu = core->keepResetRam();

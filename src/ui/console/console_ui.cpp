@@ -1096,6 +1096,14 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             else fileBrowser();
         }
 
+        // Close the game when the system turns its power off, like the DS firmware after its settings are saved, and
+        // go back to the file browser, where there's no game left to go back to
+        if (core && core->powerOffRequested.load()) {
+            closeCore();
+            fileBrowser();
+            continue;
+        }
+
         // Handle pressing special hotkeys
         if (stateHotkey >= 0) {
             // Save or load a state now that the last frame shows its notice

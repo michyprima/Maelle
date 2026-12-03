@@ -101,6 +101,9 @@ private:
     uint32_t address = 0;
     uint8_t command = 0;
 
+    // The power management chip's registers: control, battery, microphone amplifier and gain, and backlight levels
+    uint8_t pmRegs[5] = { 0x0D, 0x00, 0x00, 0x00, 0x41 };
+
     // The DSi's touchscreen controller starts in its own mode, with registers in pages, until DS mode is chosen
     bool tscDsiMode = false;
     uint8_t tscIndex = 0; // The register being accessed, times 2, plus 1 to read
@@ -121,6 +124,7 @@ private:
     uint8_t spiData = 0;
 
     static void writeNickname(uint8_t *settings);
+    uint8_t *powerReg(uint8_t index);
     size_t apOffset();
     void loadWfcSettings();
     void addAccessPoint();

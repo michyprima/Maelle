@@ -540,6 +540,14 @@ void Spi::writeSpiCnt(uint16_t mask, uint16_t value) {
     spiCnt = (spiCnt & ~mask) | (value & mask);
 }
 
+uint8_t *Spi::powerReg(uint8_t index) {
+    // Get a power management register, following GBATEK's mirrors: on a DS Lite 5-7 mirror 4 and the rest mirror
+    // 0-7, while a DSi has only 0-4 (and 10h, not emulated) and reads 0 elsewhere
+    if (core->dsiMode) return (index <= 4) ? &pmRegs[index] : nullptr;
+    index &= 0x7;
+    return &pmRegs[std::min<uint8_t>(index, 4)];
+}
+
 void Spi::writeSpiData(uint8_t value) {
     // Don't do anything if the SPI isn't enabled
     if (!(spiCnt & BIT(15))) {
@@ -564,6 +572,27 @@ void Spi::writeSpiData(uint8_t value) {
     }
     else {
         switch ((spiCnt & 0x0300) >> 8) { // Device
+        case 0: // Power management
+            // After the index byte, read or write the register it selects, by bit 7 (GBATEK)
+            if (writeCount == 1) {
+                uint8_t *reg = powerReg(command & 0x7F);
+                if (command & BIT(7)) {
+                    spiData = reg ? *reg : 0;
+                    break;
+                }
+                spiData = 0;
+                switch (reg ? (reg - pmRegs) : -1) {
+                case 0: // Control, where bit 6 shuts the system down
+                    *reg = value & 0x7F;
+                    if (value & BIT(6)) core->powerOffRequested.store(true);
+                    break;
+                case 2: *reg = value & 0x01; break; // Microphone amplifier
+                case 3: *reg = value & 0x03; break; // Microphone gain
+                case 4: *reg = (*reg & ~0x07) | (value & 0x07); break; // Backlight levels
+                }
+            }
+            break;
+
         case 1: // Firmware
             switch (command) {
             case 0x03: // Read data bytes
