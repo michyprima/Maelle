@@ -266,7 +266,10 @@ public:
     void saveState(FILE *file);
     void loadState(FILE *file, uint32_t version);
 
-    void runCore() { (*runFunc)(*this); }
+    void runCore() {
+        if (interpreter[1].halted & BIT(2)) runAsleep();
+        else (*runFunc)(*this);
+    }
 #ifdef STATE_DEBUG
     std::string debugSnapshot(const char *reason);
 #endif
@@ -294,6 +297,7 @@ private:
     std::chrono::steady_clock::time_point lastFpsTime;
     int fpsCount = 0;
 
+    void runAsleep();
     void updateRun();
     void resetCycles();
 };

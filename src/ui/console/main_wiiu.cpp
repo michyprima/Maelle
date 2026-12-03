@@ -26,6 +26,7 @@
 #include <coreinit/internal.h>
 #include <coreinit/mcp.h>
 #include <coreinit/memdefaultheap.h>
+#include <coreinit/systeminfo.h>
 #ifdef THREAD_PROBE
 #include <arpa/inet.h>
 #include <algorithm>
@@ -197,11 +198,14 @@ uint32_t ConsoleUI::defaultKeys[] {
     VPAD_BUTTON_UP | VPAD_STICK_R_EMULATION_UP | VPAD_STICK_L_EMULATION_UP,
     VPAD_BUTTON_DOWN | VPAD_STICK_R_EMULATION_DOWN | VPAD_STICK_L_EMULATION_DOWN,
     VPAD_BUTTON_R, VPAD_BUTTON_L, VPAD_BUTTON_X, VPAD_BUTTON_Y,
-    VPAD_BUTTON_ZL | VPAD_BUTTON_ZR, 0, 0, 0, 0, 0, 0, 0, 0, VPAD_BUTTON_STICK_L, VPAD_BUTTON_STICK_R,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, VPAD_BUTTON_STICK_L, VPAD_BUTTON_STICK_R,
     0, 0, // Sunlight
     VPAD_BUTTON_LEFT, VPAD_BUTTON_UP, VPAD_BUTTON_RIGHT, VPAD_BUTTON_DOWN, // Guitar Grip, round the d-pad
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 // Easy Piano
 };
+
+const uint32_t ConsoleUI::homeKey = VPAD_BUTTON_HOME;
+const uint32_t ConsoleUI::oldTriggerKeys = VPAD_BUTTON_ZL | VPAD_BUTTON_ZR;
 
 const uint32_t ConsoleUI::pointerKeys = VPAD_STICK_R_EMULATION_UP | VPAD_STICK_R_EMULATION_DOWN |
     VPAD_STICK_R_EMULATION_LEFT | VPAD_STICK_R_EMULATION_RIGHT;
@@ -1037,7 +1041,8 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     float sharp[20];
     bool sharpScreen = drawSharp && running && tw >= 240, grid = false;
     if (sharpScreen) grid = sharpValues(sharp, (GX2Texture*)texture, tw, th, w, h, rotation, drawGrid);
-    drawQuad((GX2Texture*)texture, filter, (GX2Texture*)drawLastScreen, sharpScreen ? sharp : nullptr, grid);
+    if (drawDisplays & 1)
+        drawQuad((GX2Texture*)texture, filter, (GX2Texture*)drawLastScreen, sharpScreen ? sharp : nullptr, grid);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
     if (lapScreen) gpuLap(HB_UI_GPU_SCREENS_TV_US);
 #endif
@@ -1073,7 +1078,8 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     GX2Texture *drcTexture = tempTexture ? tempTexture : (GX2Texture*)texture;
     if (sharpScreen)
         grid = sharpValues(sharp, drcTexture, tw, th, (x2a - x1a) * 427, (y1a - y2a) * 240, rotation, drawGrid);
-    drawQuad(drcTexture, filter, tempLast, sharpScreen ? sharp : nullptr, grid);
+    if (drawDisplays & 2)
+        drawQuad(drcTexture, filter, tempLast, sharpScreen ? sharp : nullptr, grid);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
     if (lapScreen) gpuLap(HB_UI_GPU_SCREENS_DRC_US);
 #endif
@@ -1263,6 +1269,10 @@ static void readPads() {
             pads.extHeld[i] = 0;
             pads.extStick[i][0] = pads.extStick[i][1] = 0;
         }
+
+        // Wii Remotes have a HOME button of their own, with or without a Classic Controller
+        if (status.extensionType != WPAD_EXT_PRO_CONTROLLER && (status.hold & WPAD_BUTTON_HOME))
+            pads.extHeld[i] |= VPAD_BUTTON_HOME;
     }
 }
 
@@ -1298,6 +1308,18 @@ void scanInput() {
 #ifdef DRC_DEBUG
     lastVpadError = vpadError;
 #endif
+
+    // Let the system open its HOME menu except in games, where the button is Maelle's
+    // It's only turned back on once the button is released, so a press that opens the pause menu doesn't open both
+    static bool homeMenu = true;
+    bool homeHeld = vpad.hold & VPAD_BUTTON_HOME;
+    for (int i = 0; i < 4; i++)
+        homeHeld |= bool(extHeld[i] & VPAD_BUTTON_HOME);
+    bool wantMenu = !ConsoleUI::running && (homeMenu || !homeHeld);
+    if (homeMenu != wantMenu) {
+        homeMenu = wantMenu;
+        OSEnableHomeButtonMenu(homeMenu);
+    }
 
     // Give the GamePad the bottom screen with the TV + GamePad arrangement while it's connected, once it's been
     // connected or disconnected for half a second, so a brief signal loss doesn't move the screens around

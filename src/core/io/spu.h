@@ -40,6 +40,7 @@ public:
     void loadState(FILE *file, uint32_t version);
 
     uint32_t *getSamples(int count);
+    void pushSample(int16_t sampleLeft, int16_t sampleRight);
     bool ringLow();
     uint32_t ringLevel() { return ringHead.load() - ringTail.load(); }
     bool ringCatching() { return ringCatchingUp; }
@@ -180,6 +181,5 @@ private:
     uint32_t sndCapDad[2] = {};
     uint16_t sndCapLen[2] = {};
 
-    void pushSample(int16_t sampleLeft, int16_t sampleRight);
     void startChannel(int channel);
 };

@@ -61,7 +61,7 @@ It's licensed under the GPL version 3, like NooDS.
 - The GamePad can be turned on and off during a game
 - Pro Controller and Classic Controller support
 - A 640x480 layout for TVs set to 4:3 in the Wii U's settings
-- HOME menu support
+- HOME menu support; in a game, HOME opens the pause menu, and holding it closes or opens the DS's lid, with sleep mode
 - GamePad microphone input in DS and DSi mode, with a Blow into Mic hotkey for games that check for blowing
 - GamePad camera as the DSi's cameras, so DSi Camera can take and save photos
 - Headphones plugged into the GamePad are seen by DSi titles
@@ -76,7 +76,7 @@ It's licensed under the GPL version 3, like NooDS.
 
 #### Interface
 - Simpler settings menu, split into tabs switched with L and R
-- L and R are the DS's L and R, and ZL or ZR opens the menu; a hotkey can also take a combo of two buttons, set by
+- L and R are the DS's L and R, and ZL and ZR are free for hotkeys; a hotkey can also take a combo of two buttons, set by
   pressing both together when remapping it
 - File browser: set a default folder (Y), open a ROM's launch options (−) to run it with a chosen save type, and find the
   last ROM played already selected (can be turned off)

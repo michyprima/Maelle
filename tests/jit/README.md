@@ -106,6 +106,7 @@ way is compared with the first. Options are:
 - `ppm=file` to save the last frame, `ram=file` to save main RAM at the end, and `results=file` to save what
   `tests/hardware`'s ROM recorded, for its build
 - `headphones=N` to plug headphones into the DSi at frame N, as the GamePad's jack would
+- `lid=C:O` to close the lid at frame C and open it at frame O; frames go on being counted while the game sleeps
 - `sd=file` to give DSi mode an SD card image, which the run writes to, so give it a copy; without it the SD slot is empty
 - `shots=N` with `ppm=file` to also save the screens every N frames, named after it with the frame number added
 - `state=S:L` to save a state before frame S and load it before frame L, and `statefile=file` to load that file at frame L

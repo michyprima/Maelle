@@ -177,6 +177,16 @@ void Rtc::tick() {
         return;
     }
     core->schedule(RTC_TICK, TICK_CYCLES);
+    advance();
+}
+
+void Rtc::updateAsleep() {
+    // Keep ticking in sleep mode, where scheduled tasks don't run, every other frame as that's close to 32 times per second
+    if (ticking && (++sleepFrames & 1)) advance();
+}
+
+void Rtc::advance() {
+    // Count a tick and update the interrupts
     subTick = (subTick + 1) & 0x1F;
 
     // Interrupts follow the clock games read, which is the real time and not the emulated time

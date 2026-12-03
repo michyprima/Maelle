@@ -2894,7 +2894,8 @@ void Memory::writeHaltCnt(uint8_t value) {
         break;
 
     case 3: // Sleep
-        LOG_CRIT("Unhandled request for sleep mode\n");
+        // Stop the whole system until an interrupt wakes the ARM7, see Core::runAsleep
+        core->interpreter[1].halt(2);
         break;
     }
 }

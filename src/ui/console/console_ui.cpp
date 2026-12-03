@@ -116,6 +116,7 @@ bool ConsoleUI::composedHigh;
 uint32_t *ConsoleUI::screenFrame = ConsoleUI::framebuffer;
 uint32_t *ConsoleUI::lastFrame;
 void *ConsoleUI::drawLastScreen;
+int ConsoleUI::drawDisplays = 3;
 bool ConsoleUI::drawSharp;
 bool ConsoleUI::drawGrid;
 bool ConsoleUI::changed;
@@ -465,10 +466,10 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
     }
 
     // Move bindings left as they were by default, with L and R opening the menu and ZL and ZR as the DS's L and R,
-    // to the new defaults that swap them
+    // to the new defaults, with L and R as the DS's and the menu on the HOME button
     if (keyLayout < 1) {
         if (keyBinds[INPUT_MENU] == int(defaultKeys[INPUT_L] | defaultKeys[INPUT_R]) &&
-                (keyBinds[INPUT_L] | keyBinds[INPUT_R]) == int(defaultKeys[INPUT_MENU])) {
+                (keyBinds[INPUT_L] | keyBinds[INPUT_R]) == int(oldTriggerKeys)) {
             keyBinds[INPUT_MENU] = defaultKeys[INPUT_MENU];
             keyBinds[INPUT_L] = defaultKeys[INPUT_L];
             keyBinds[INPUT_R] = defaultKeys[INPUT_R];
@@ -507,6 +508,8 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
     bool texShift = false, texGba = false;
     bool texPacked = false; // Whether the top and bottom textures use the packed frame
     bool gbaTexPacked = false; // Whether the GBA texture uses the packed GBA frame
+    bool homeHeld = false; // Whether the HOME button was pressed in the game and hasn't done anything yet
+    std::chrono::steady_clock::time_point homeStart;
     int stateHotkey = -1; // A hotkey that saves or loads a state, done once a frame with its notice is shown
 
     while (running) {
@@ -764,18 +767,19 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             drawLastScreen = nullptr;
         }
         else { // DS mode
-            // Draw the DS screens, or the ones built from them, with the last ones for ghosting
+            // Draw the DS screens, or the ones built from them, with the last ones for ghosting, in black with the lid closed
+            uint32_t color = core->input.getLid() ? 0xFF000000 : 0xFFFFFFFF;
             int width = screensComposed ? (composedHigh ? 512 : 256) : (256 << shift);
             int height = screensComposed ? (composedHigh ? 384 : 192) : (192 << shift);
             if (showTop) {
                 drawLastScreen = screensComposed ? (ghost ? composedLast[0] : nullptr) : lastTopTexture;
                 drawTexture(screensComposed ? composed[0] : topTexture, 0, 0, width, height, layout.topX, layout.topY,
-                    layout.topWidth, layout.topHeight, Settings::screenFilter, ScreenLayout::screenRotation);
+                    layout.topWidth, layout.topHeight, Settings::screenFilter, ScreenLayout::screenRotation, color);
             }
             if (showBot) {
                 drawLastScreen = screensComposed ? (ghost ? composedLast[1] : nullptr) : lastBotTexture;
                 drawTexture(screensComposed ? composed[1] : botTexture, 0, 0, width, height, layout.botX, layout.botY,
-                    layout.botWidth, layout.botHeight, Settings::screenFilter, ScreenLayout::screenRotation);
+                    layout.botWidth, layout.botHeight, Settings::screenFilter, ScreenLayout::screenRotation, color);
             }
             drawLastScreen = nullptr;
         }
@@ -922,6 +926,9 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
                 drawString(lines[i], SCALE(5), SCALE(48) + SCALE(30) * i, SCALE(30));
         }
 #endif
+        // Say how to open the lid on the black screens while it's closed
+        if (core->input.getLid() && !gbaMode && !core->gbaMode) drawLidText(touchLayout);
+
         // Draw the notice in a pill at the bottom, fading out over its last 300 ms
         std::chrono::duration<float> noticeLeft = noticeEnd - std::chrono::steady_clock::now();
         if (noticeLeft.count() <= 0) notice.clear();
@@ -940,6 +947,23 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         // Scan for key input
         uint32_t pressed = getInputPress();
         uint32_t held = getInputHeld();
+
+        // Open the menu when the HOME button is released, or close or open the DS's lid once it's been held for a while
+        if (pressed & homeKey) {
+            homeHeld = true;
+            homeStart = std::chrono::steady_clock::now();
+        }
+        bool openMenu = hotkeyPressed(INPUT_MENU, pressed, held);
+        if (homeHeld && std::chrono::steady_clock::now() - homeStart >= std::chrono::milliseconds(700)) {
+            homeHeld = false;
+            if (!core->gbaMode) core->input.setLid(!core->input.getLid());
+        }
+        else if (homeHeld && !(held & homeKey)) {
+            openMenu = true;
+        }
+        if (openMenu) homeHeld = false;
+        pressed &= ~homeKey;
+        held &= ~homeKey;
 
         // Give the GBA slot's accessory its input
         updateSlot2(pressed, held);
@@ -1054,7 +1078,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 #endif
 
         // Restore the FPS limiter when pausing or releasing fast-forward hold
-        if ((fpsLimiterBackup && hotkeyPressed(INPUT_MENU, pressed, held)) ||
+        if ((fpsLimiterBackup && openMenu) ||
             (uint32_t(fpsLimiterBackup - 1) < 0x100 && !hotkeyHeld(INPUT_FAST_HOLD, held))) {
             Settings::fpsLimiter = fpsLimiterBackup & 0xFF;
             fpsLimiterBackup = 0;
@@ -1079,7 +1103,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
                 quickHotkey(stateHotkey == INPUT_QUICK_LOAD);
             stateHotkey = -1;
         }
-        else if (hotkeyPressed(INPUT_MENU, pressed, held)) {
+        else if (openMenu) {
             // Open the pause menu
             pauseMenu();
         }
@@ -3091,6 +3115,29 @@ void ConsoleUI::cheatDatabaseMenu() {
     show(-1);
 }
 
+void ConsoleUI::drawLidText(ScreenLayout *gamepad) {
+    // Draw the text in the larger screen of each display, or the top one if they're the same size
+    // The gamepad's layout is in its own pixels, which are scaled to the TV's like drawTexture expects
+    static const std::string lines[] = { "Lid closed", "Hold HOME to open" };
+    ScreenLayout *layouts[] = { &layout, gamepad };
+    for (int i = 0; i < 2; i++) {
+        if (!layouts[i]) continue;
+        ScreenLayout &l = *layouts[i];
+        float scale = !i ? 1 : (uiWidth * 9 / 16 < uiHeight) ? (uiHeight / 480.0f) : (uiWidth / 854.0f);
+        bool bottom = (ScreenLayout::arrangement() != 3 && l.botWidth > l.topWidth);
+        float x = (bottom ? l.botX : l.topX) * scale, y = (bottom ? l.botY : l.topY) * scale;
+        float w = (bottom ? l.botWidth : l.topWidth) * scale, h = (bottom ? l.botHeight : l.topHeight) * scale;
+
+        // Use a size halfway between the notices' and the largest that fits well in the screen
+        float fit = std::min(h / 9, w * 0.8f * 48 / stringWidth(lines[1]));
+        float size = (std::min<float>(SCALE(32), fit) + fit) / 2;
+        drawDisplays = 1 << i;
+        for (int j = 0; j < 2; j++)
+            drawString(lines[j], x + (w - stringWidth(lines[j]) * size / 48) / 2, y + h / 2 + (j - 1) * size * 1.2f, size);
+    }
+    drawDisplays = 3;
+}
+
 void ConsoleUI::pauseMenu() {
     // Pause the emulator
     stopCore();
@@ -3883,7 +3930,7 @@ void ConsoleUI::earlyInput() {
     // Give the game the keys as they are right before its frame, instead of after the UI draws, which games mostly
     // read just after; presses go in when they're new and releases whenever, like the UI does it
     static uint32_t last = 0;
-    uint32_t held = readInputEarly() & ~keysTaken.load();
+    uint32_t held = readInputEarly() & ~(keysTaken.load() | homeKey);
     uint32_t pressed = held & ~last;
     last = held;
     for (int i = INPUT_A; i < INPUT_MENU; i++) {

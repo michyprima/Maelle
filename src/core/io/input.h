@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 
@@ -34,19 +35,22 @@ public:
     void releaseKey(int key);
     void pressScreen();
     void releaseScreen();
+    void setLid(bool closed) { lidWanted.store(closed); }
+    bool getLid() { return lidWanted.load(); }
+    bool isLidClosed() { return lidClosed; }
     void update();
 
     uint16_t readKeyInput() {
 #ifdef FRAME_LOG
         if (watchKeys && (keyInput & watchKeys) != watchKeys) noteKeyRead();
 #endif
-        return keyInput;
+        return keys();
     }
     uint16_t readExtKeyIn() {
 #ifdef FRAME_LOG
         if (watchPen && !(extKeyIn & BIT(6))) noteKeyRead();
 #endif
-        return extKeyIn;
+        return lidClosed ? (extKeyIn | 0xC3) : extKeyIn; // X, Y and pen can't be reached
     }
     uint16_t readKeyCnt(int cpu) { return keyCnt[cpu]; }
     void writeKeyCnt(int cpu, uint16_t mask, uint16_t value);
@@ -66,6 +70,13 @@ private:
 #ifdef FRAME_LOG
     void noteKeyRead();
 #endif
+
+    // The frontend's lid, and the one the game sees, which follows it once per frame
+    std::atomic<bool> lidWanted{false};
+    bool lidClosed = false;
+
+    // Only L and R can be reached with the lid closed
+    uint16_t keys() { return lidClosed ? (keyInput | 0xFF) : keyInput; }
 
     uint16_t keyInput = 0x03FF;
     uint16_t extKeyIn = 0x007F;

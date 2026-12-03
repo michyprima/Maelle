@@ -132,6 +132,7 @@ public:
     static uint32_t *screenFrame; // Where the current frame is
     static uint32_t *lastFrame; // Where the last frame is, or null without ghosting
     static void *drawLastScreen; // The last frame's screen to average with the next one, if any
+    static int drawDisplays; // Displays that textures are drawn on: 1 for the TV, 2 for the gamepad, 3 for both
     static bool drawSharp; // Whether screens are drawn with the sharp filter, each texel scaled up by a whole number
     static bool drawGrid; // Whether screens drawn with the sharp filter also get an LCD grid between the DS pixels
 
@@ -152,6 +153,8 @@ public:
     static uint32_t defaultKeys[INPUT_MAX];
     static const char *keyNames[32];
     static const int micRate; // Microphone samples per second
+    static const uint32_t homeKey; // Opens the menu or moves the lid in a game, while the system's HOME menu is off
+    static const uint32_t oldTriggerKeys; // ZL and ZR, the DS's L and R by default in old settings files
     static const uint32_t pointerKeys; // The right stick's directions, which the pointer takes from the game
 
     // Functions that are implemented per-platform
@@ -273,6 +276,7 @@ private:
     static void settingsMenu();
     static void aboutMenu();
     static void syncMenu();
+    static void drawLidText(ScreenLayout *gamepad);
     static void pauseMenu();
     static std::string notice; // Text shown over the game while a state is saved or loaded, and for a while after
     static std::chrono::steady_clock::time_point noticeEnd;

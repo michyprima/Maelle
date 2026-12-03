@@ -39,6 +39,7 @@ public:
     void reset();
     void enterGbaMode();
     void tick();
+    void updateAsleep();
 
     uint8_t readRtc();
     uint16_t readRcnt() { return rcnt; }
@@ -75,6 +76,7 @@ private:
 
     bool ticking = false;
     uint8_t subTick = 0;
+    uint8_t sleepFrames = 0;
     uint8_t lastMinute = 0;
     uint8_t irqFlag = 0;
     uint16_t rcnt = 0;
@@ -83,6 +85,7 @@ private:
     uint16_t gpDirection = 0;
     uint16_t gpControl = 0;
 
+    void advance();
     void updateRtc(bool cs, bool sck, bool sio);
     void updateDateTime(uint8_t *out);
     void applyDateTime();

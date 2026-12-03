@@ -33,11 +33,20 @@ void Input::loadState(FILE *file, uint32_t) {
     // Read state data from the file
     fread(keyCnt, 2, sizeof(keyCnt) / 2, file);
     fread(&lastKeys, sizeof(lastKeys), 1, file);
+
+    // Loading opens the lid, which is seen as closed until the next update if the game was asleep, so it wakes up
+    lidWanted.store(false);
+    lidClosed = core->interpreter[1].halted & BIT(2);
 }
 
 void Input::update() {
+    // Close or open the lid; opening it sends the ARM7 an interrupt (GBATEK, DS Keypad), and the GBA doesn't have one
+    bool lid = lidWanted.load() && !core->gbaMode;
+    if (lidClosed && !lid && !core->gbaMode) core->interpreter[1].sendInterrupt(22);
+    lidClosed = lid;
+
     // Send keypad interrupts for key changes, once per frame since the frontend changes keys from another thread
-    uint16_t keys = keyInput;
+    uint16_t keys = this->keys();
     if (keys == lastKeys) return;
     for (int i = 0; i < 2; i++) {
         if (~keyCnt[i] & BIT(14)) continue;

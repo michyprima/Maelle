@@ -620,11 +620,11 @@ const char *stateLayout(const char *type) {
 int main(int argc, char **argv) {
     if (argc < 5) {
         printf("Usage: game <system files folder> <NDS or GBA ROM, or - for none> <interp|portable|native|clear|set> <frames> [fast] [dsi] [firmware] [press=N] "
-            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz] [state=save:load] [statefile=path] [headphones=N] [results=path] [ram=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
+            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz] [state=save:load] [statefile=path] [headphones=N] [lid=close:open] [results=path] [ram=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
         return 2;
     }
     std::string files = argv[1], mode = argv[3];
-    int frames = atoi(argv[4]), shots = 0, headphones = -1, press = 0, startKey = 0, touch = 0, traceFrom = -1;
+    int frames = atoi(argv[4]), shots = 0, headphones = -1, lidClose = -1, lidOpen = -1, press = 0, startKey = 0, touch = 0, traceFrom = -1;
     int stateSave = -1, stateLoad = -1, micTone = 0;
     bool fast = false, dsi = false, firmware = false, window = false, wifi = false, realtime = false, input = false;
     bool threads = false, worker3D = false, stress = false, audio = false, highRes = false;
@@ -658,6 +658,7 @@ int main(int argc, char **argv) {
         else if (arg.rfind("ppm=", 0) == 0) ppm = arg.substr(4);
         else if (arg.rfind("shots=", 0) == 0) shots = atoi(arg.c_str() + 6); // Save the screens every N frames, with ppm's name
         else if (arg.rfind("headphones=", 0) == 0) headphones = atoi(arg.c_str() + 11); // Plug them in at frame N
+        else if (arg.rfind("lid=", 0) == 0) sscanf(arg.c_str() + 4, "%d:%d", &lidClose, &lidOpen); // Close and open the lid
         else if (arg.rfind("sd=", 0) == 0) sdImage = arg.substr(3); // An SD card image for DSi mode, none by default
         else if (arg == "dsplle") DsiDsp::lowLevel = true; // Run Nintendo's DSP programs in Teakra too
         else if (arg.rfind("mictone=", 0) == 0) micTone = atoi(arg.c_str() + 8); // A sine in the microphone, at 32 kHz
@@ -914,6 +915,7 @@ int main(int argc, char **argv) {
             touching = touch;
         }
         if (i == headphones) DsiGpio::headphonesIn.store(true);
+        if (i == lidClose || i == lidOpen) core->input.setLid(i == lidClose);
         if (micTone) {
             // A frame of the tone, the way the console sends the GamePad's microphone
             static uint32_t phase = 0;

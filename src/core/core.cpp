@@ -527,6 +527,33 @@ void Core::loadState(FILE *file, uint32_t) {
     updateRun();
 }
 
+void Core::runAsleep() {
+    // Run a frame of sleep mode, where the CPUs, timers, display and sound are stopped, so nothing in the core advances
+    // apart from what can wake the ARM7: the keys, the lid and the clock; like melonDS, silence keeps the frontend in pace
+    auto woken = [this] {
+        Interpreter &arm7 = interpreter[1];
+        return (arm7.readIe(0) & arm7.readIrf(0)) || (arm7.readIe(1) & arm7.readIrf(1));
+    };
+    if (!woken()) {
+        input.update();
+        rtc.updateAsleep();
+
+        // Games clear the lid's interrupt right before sleeping, so one that takes a while to could miss the lid opening
+        // and never wake; if only the lid (22) or the card (20) can wake it, wake it when the lid is open, which is a
+        // precaution and not known to be what a DS does
+        uint32_t ie = interpreter[1].readIe(0);
+        if ((ie & BIT(22)) && !(ie & ~(BIT(22) | BIT(20))) && !input.isLidClosed())
+            interpreter[1].sendInterrupt(22);
+
+        for (int i = 0; i < 32768 / 60; i++)
+            spu.pushSample(0, 0);
+        frameEnded.store(true);
+    }
+
+    // Continue where the system stopped once an enabled interrupt is requested
+    if (woken()) interpreter[1].unhalt(2);
+}
+
 void Core::updateRun() {
     // Set the run function based on active CPUs and core mode
     if (interpreter[0].halted && interpreter[1].halted)
