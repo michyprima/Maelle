@@ -101,27 +101,20 @@ FORCE_INLINE void copyVertex(GpuVertex &out, const GpuVertex &in) {
 }
 
 // A quad over part of a polygon's row, for polygons drawn a row at a time; gpu3d_rows.vsh makes its 4 corners from it,
-// so the CPU writes one of these instead of 4 vertices, and works out the values once for the row instead of at each
-// corner. Values change linearly along the span, so each is given where the span starts and how much it changes to its
-// end, which the shader scales by how far along each corner is
+// so the CPU writes one of these instead of 4 vertices. It holds the software renderer's span as it is, in integers,
+// since converting integers to floats is slow on the CPU, and the shader works out the values at the corners from them
 struct alignas(32) RowRecord {
-    float place[4]; // The quad's first and last X, its row and W
-    float depth[4]; // Where the span starts, 1 over its length (0 for one pixel), and the depth position at its start and change
-    float tex[4]; // S at the start and its change, then T, in texels
-    float rg[4]; // Red at the start and its change, then green
-    float b[4]; // Blue at the start and its change, then alpha and the ID and flags
-    float attr[4]; // The second depth value at the start and its change, then the first one, and nothing
+    uint32_t z[2], w[2]; // The span's depth and W at its start and end, as getSpan gives them; W isn't used
+    uint32_t rg[4]; // Red at the start and end, then green
+    uint32_t bs[4]; // Blue, then S
+    uint32_t tx[4]; // T, then where the span's values start and end (x1 and x4)
+    int32_t place[4]; // The quad's first and last X, its row and W
     float bounds[4]; // The lowest S and T texels the polygon can read, then the highest
-    float edge[4]; // The edge coverage value at the quad's first and last X, for anti-aliasing, then nothing
+    float misc[4]; // Alpha, the ID and flags, and the edge coverage value at the quad's first and last X
+    uint32_t unused[4];
 };
 static_assert(sizeof(RowRecord) == 128, "RowRecord must fill 4 cache blocks");
 
-FORCE_INLINE void copyRow(RowRecord &out, const RowRecord &in) {
-    typedef double __attribute__((__may_alias__)) Pair;
-    const Pair *from = (const Pair*)&in;
-    Pair *to = (Pair*)&out;
-    for (int i = 0; i < 16; i++) to[i] = from[i];
-}
 
 // Color levels as the shaders take them, looked up since converting an integer to a float goes through memory
 struct ColorLevels {
@@ -297,17 +290,20 @@ bool Gpu3DWiiU::init() {
     // The row shader reads its corners from a buffer of 4 vertices, and the records once for each instance, one a quad
     if (!WHBGfxLoadGFDShaderGroup(&rowGroup, 0, gpu3d_rows_gsh)) return false;
     WHBGfxInitShaderAttribute(&rowGroup, "corner", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-    WHBGfxInitShaderAttribute(&rowGroup, "row_place", 2, offsetof(RowRecord, place), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-    WHBGfxInitShaderAttribute(&rowGroup, "row_depth", 2, offsetof(RowRecord, depth), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-    WHBGfxInitShaderAttribute(&rowGroup, "row_tex", 2, offsetof(RowRecord, tex), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-    WHBGfxInitShaderAttribute(&rowGroup, "row_rg", 2, offsetof(RowRecord, rg), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-    WHBGfxInitShaderAttribute(&rowGroup, "row_b", 2, offsetof(RowRecord, b), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-    WHBGfxInitShaderAttribute(&rowGroup, "row_attr", 2, offsetof(RowRecord, attr), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    // The integers are fetched as they are, which wut has no name for, and the shader converts them
+    const GX2AttribFormat ints = GX2AttribFormat(GX2_ATTRIB_FLAG_INTEGER | GX2_ATTRIB_TYPE_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_z", 2, offsetof(RowRecord, z), ints);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_rg", 2, offsetof(RowRecord, rg), ints);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_bs", 2, offsetof(RowRecord, bs), ints);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_tx", 2, offsetof(RowRecord, tx), ints);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_place", 2, offsetof(RowRecord, place), ints);
     WHBGfxInitShaderAttribute(&rowGroup, "row_bounds", 2, offsetof(RowRecord, bounds), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-    WHBGfxInitShaderAttribute(&rowGroup, "row_edge", 2, offsetof(RowRecord, edge), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_misc", 2, offsetof(RowRecord, misc), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
     for (uint32_t i = 1; i < rowGroup.numAttributes; i++) {
         rowGroup.attributes[i].type = GX2_ATTRIB_INDEX_PER_INSTANCE;
         rowGroup.attributes[i].aluDivisor = 1;
+        // All 4 components, like the float ones; libwhb doesn't know the integer format, and would give 0, 0, 0, 1
+        rowGroup.attributes[i].mask = rowGroup.attributes[0].mask;
     }
     if (!WHBGfxInitFetchShader(&rowGroup)) return false;
 
@@ -1012,7 +1008,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 
     uint32_t count = 0; // Vertices built
     uint32_t rowCount = 0; // Row records built
-    float rowParams[] = { xScale, yScale, 0.5f - EDGE_BIAS, EDGE_BIAS, -1.0f, 1000.0f, 0, 0 };
+    float rowParams[] = { xScale, yScale, 0.5f - EDGE_BIAS, EDGE_BIAS, -1.0f, 1000.0f, 1.0f / 512, 1.0f / 32,
+        wBuffer ? 1.0f : 0.0f, minW, 1.0f / 0x1000000, 1.0f / 16, 1.0f / (8 * 63), 0, 0, 0 };
 
     // How the polygons are drawn to the color, attributes and depth buffers for a pass, set up after clearing them
     GX2ChannelMask colorMask = GX2_CHANNEL_MASK_RGBA;
@@ -1083,7 +1080,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         GX2SetFetchShader(&vertex.fetchShader);
         GX2SetVertexShader(vertex.vertexShader);
         GX2SetPixelShader(group.pixelShader);
-        if (draw.rows) GX2SetVertexUniformReg(0, 8, rowParams);
+        if (draw.rows) GX2SetVertexUniformReg(0, 16, rowParams);
     };
 
     // Draw a draw's vertices, or its row records, each an instance of a 4-corner quad; draws of nothing are skipped
@@ -1720,6 +1717,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 bottom = std::min(bottom, 192 << shift);
                 bool blended = translucent && (disp3DCnt & BIT(3));
                 float w = (vertex(0).w > 0) ? float(vertex(0).w) : 1.0f;
+                int32_t wInt = (vertex(0).w > 0) ? vertex(0).w : 1;
 
                 for (int line = top; line < bottom; line++) {
                     Span span;
@@ -1737,40 +1735,6 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     };
                     float margin = 1.0f / 512 - 1.0f / (32 * std::max(x4 - x1, 1));
 
-                    // Row records give each value where the span starts and how much it changes to its end, the same
-                    // for all of the row's quads, so they're worked out once; the shader takes the fraction of the way
-                    // along the span each corner is, so it's given 1 over the span's length
-                    RowRecord base;
-                    if (draw.rows) {
-                        auto start = [](const uint32_t (&ends)[2]) { return float(int32_t(ends[0])); };
-                        auto change = [](const uint32_t (&ends)[2]) {
-                            return float(int32_t(ends[1])) - float(int32_t(ends[0]));
-                        };
-                        float z = start(span.ze), dz = change(span.ze);
-                        base.depth[0] = x1;
-                        base.depth[1] = (x4 > x1) ? 1.0f / (x4 - x1) : 0.0f;
-                        base.depth[2] = wBuffer ? (minW / w) * w : z / 0x1000000 * w;
-                        base.depth[3] = wBuffer ? 0.0f : dz / 0x1000000 * w;
-                        base.tex[0] = start(span.se) / 16 - margin;
-                        base.tex[1] = change(span.se) / 16;
-                        base.tex[2] = start(span.te) / 16 - margin;
-                        base.tex[3] = change(span.te) / 16;
-                        base.rg[0] = start(span.re) / (8 * 63.0f);
-                        base.rg[1] = change(span.re) / (8 * 63.0f);
-                        base.rg[2] = start(span.ge) / (8 * 63.0f);
-                        base.rg[3] = change(span.ge) / (8 * 63.0f);
-                        base.b[0] = start(span.be) / (8 * 63.0f);
-                        base.b[1] = change(span.be) / (8 * 63.0f);
-                        base.b[2] = converted[0].color[3];
-                        base.b[3] = converted[0].attrib[0];
-                        base.attr[0] = wBuffer ? w : z * w;
-                        base.attr[1] = wBuffer ? 0.0f : dz * w;
-                        base.attr[2] = wBuffer ? 1.0f : w;
-                        base.attr[3] = 0.0f;
-                        memcpy(base.bounds, converted[0].bounds, sizeof(base.bounds));
-                        base.edge[2] = base.edge[3] = 0.0f;
-                    }
-
                     // Add a quad over part of the row, with the edge coverage changing linearly between 2 points, or
                     // full coverage without them
                     auto addQuad = [&](int from, int to, float ca, float va, float cb, float vb) {
@@ -1785,17 +1749,22 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                         // cache blocks before writing it
                         if (draw.rows) {
                             RowRecord &out = rowRecords[rowCount++];
+                            claimBlock(&out.z);
+                            claimBlock(&out.bs);
                             claimBlock(&out.place);
-                            claimBlock(&out.tex);
-                            claimBlock(&out.b);
-                            claimBlock(&out.bounds);
-                            copyRow(out, base);
+                            claimBlock(&out.misc);
+                            memcpy(out.z, span.ze, sizeof(uint32_t) * 14); // ze, we, re, ge, be, se and te, in order
+                            out.tx[2] = x1;
+                            out.tx[3] = x4;
                             out.place[0] = from;
                             out.place[1] = to;
                             out.place[2] = line;
-                            out.place[3] = w;
-                            out.edge[0] = edge(from - EDGE_BIAS);
-                            out.edge[1] = edge(to - EDGE_BIAS);
+                            out.place[3] = wInt;
+                            memcpy(out.bounds, converted[0].bounds, sizeof(out.bounds));
+                            out.misc[0] = converted[0].color[3];
+                            out.misc[1] = converted[0].attrib[0];
+                            out.misc[2] = edge(from - EDGE_BIAS);
+                            out.misc[3] = edge(to - EDGE_BIAS);
                             return;
                         }
 

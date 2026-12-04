@@ -976,7 +976,8 @@ uint8_t *Gpu3DRenderer::getPalette(uint32_t address) {
     return slot ? &slot[address & 0x3FFF] : nullptr;
 }
 
-uint32_t Gpu3DRenderer::interpolateLinear(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2) {
+// The interpolation functions are inlined, since getSpan alone calls them about 20 times for every row of a polygon
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinear(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2) {
     if (x <= x1) return v1;
     if (x >= x2) return v2;
 
@@ -1039,7 +1040,7 @@ struct LinearStepper {
     }
 };
 
-uint32_t Gpu3DRenderer::interpolateLinRev(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2) {
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinRev(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2) {
     if (x <= x1) return v1;
     if (x >= x2) return v2;
 
@@ -1050,7 +1051,7 @@ uint32_t Gpu3DRenderer::interpolateLinRev(uint32_t v1, uint32_t v2, uint32_t x1,
         return v1 - (v1 - v2) * (x - x1) / (x2 - x1);
 }
 
-uint32_t Gpu3DRenderer::interpolateFactor(uint32_t factor, uint32_t shift, uint32_t v1, uint32_t v2) {
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateFactor(uint32_t factor, uint32_t shift, uint32_t v1, uint32_t v2) {
     // Interpolate a new value between the min and max values using a factor
     if (v1 <= v2)
         return v1 + (((v2 - v1) * factor) >> shift);
