@@ -278,6 +278,17 @@ namespace Sampler {
         addList(result, "Stubs:", topCounts(stubs, 0x1000 >> 4, 16), 16, 8, percent, 0, false);
         return result;
     }
+
+    void saveBuckets(const char *path) {
+        // Write the total, then each sampled piece of the app's code as its link-time address and count, which
+        // addr2line can turn into source lines with the build's ELF
+        if (FILE *file = fopen(path, "w")) {
+            fprintf(file, "total %u idle %u\n", total, idle);
+            for (uint32_t i = 0; i < (TEXT_SIZE >> 4); i++)
+                if (text[i]) fprintf(file, "%08X %u\n", LINK_START + (i << 4), text[i]);
+            fclose(file);
+        }
+    }
 }
 
 #endif // PROFILE_SAMPLER

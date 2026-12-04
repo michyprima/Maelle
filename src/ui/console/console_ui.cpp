@@ -3407,6 +3407,7 @@ void ConsoleUI::pauseMenu() {
                         fprintf(file, "%s\n%s\n\n", pages[0].c_str(), pages[1].c_str());
                         fclose(file);
                     }
+                    Sampler::saveBuckets((Settings::basePath + "/samplebuckets.txt").c_str());
                 }
                 if (message("CPU Samples", pages[0]))
                     message("CPU Samples: details", pages[1]);

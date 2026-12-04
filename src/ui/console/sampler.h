@@ -31,4 +31,5 @@ namespace Sampler {
     void start();
     void stop();
     std::string report(int page);
+    void saveBuckets(const char *path); // Every sampled 16-byte piece of the app's code, by link address, for line-level looks
 }
