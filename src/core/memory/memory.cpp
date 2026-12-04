@@ -1177,15 +1177,31 @@ void Memory::protectJit(uint8_t **writeMap, uint32_t start, uint32_t end) {
     }
 }
 
+bool Memory::writeGeometry(uint32_t address, uint32_t value) {
+    // Send an ARM9 word written to GXFIFO or a geometry command port straight to the 3D engine, saying if it was one
+    // Each port is a command numbered by its offset from GXFIFO; games like Bowser's Inside Story write thousands of
+    // them a frame, so they skip the I/O register switch, and the gaps between them go the usual way
+    if ((address & ~0x3F) == 0x4000400) {
+        core->gpu3D.writeGxFifoWord(value);
+        return true;
+    }
+    if (address - 0x4000440 >= 0x190) return false;
+    static const uint64_t ports[2] = { 0x001F0FFF1FFF0000, 0x0007000100010003 }; // Commands 0x10-0x72
+    uint32_t command = (address - 0x4000400) >> 2;
+    if (!((ports[command >> 6] >> (command & 0x3F)) & 1)) return false;
+    core->gpu3D.writeCommandPort(command, value);
+    return true;
+}
+
 template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T value, bool tcm) {
     // Align the address
     address &= ~(sizeof(T) - 1);
     uint8_t *data = nullptr;
     if (arm7) pollSeen = 0;
 
-    // Send 32-bit GXFIFO writes straight to the 3D engine, since games stream lots of them
-    if (sizeof(T) == 4 && !arm7 && (address & ~0x3F) == 0x4000400)
-        return core->gpu3D.writeGxFifoWord(value);
+    // Send 32-bit geometry writes straight to the 3D engine, since games stream lots of them
+    if (sizeof(T) == 4 && !arm7 && writeGeometry(address, value))
+        return;
 
     // Make the sound due before writing to a running capture buffer, then let the JITs drop any code written over, since
     // these pages are left unmapped without being kept for them

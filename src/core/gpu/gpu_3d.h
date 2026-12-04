@@ -193,6 +193,7 @@ public:
 
     void writeGxFifo(uint32_t mask, uint32_t value);
     void writeGxFifoWord(uint32_t value);
+    void writeCommandPort(uint8_t command, uint32_t value) { addEntry(Entry(command, value)); }
     void writeGxFifo(const uint8_t *data, int count);
     void writeMtxMode(uint32_t mask, uint32_t value);
     void writeMtxPush(uint32_t mask, uint32_t value);

@@ -228,6 +228,8 @@ template <bool arm7> static void jitStore16(Memory *memory, uint32_t address, ui
 }
 
 template <bool arm7> static void jitStore32(Memory *memory, uint32_t address, uint32_t value) {
+    // Geometry commands skip the general fallback, which is a lot to enter for the thousands a frame some games write
+    if (!arm7 && (address & ~3) - 0x4000400 < 0x1D0 && memory->writeGeometry(address & ~3, value)) return;
     memory->write<uint32_t>(arm7, address, value);
 }
 
