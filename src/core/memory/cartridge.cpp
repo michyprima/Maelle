@@ -1294,7 +1294,25 @@ void CartridgeNds::resetCycles() {
 void CartridgeNds::writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value) {
     // Write to one of the AUXSPICNT registers
     mask &= 0xE043;
+    uint16_t old = auxSpiCnt[cpu];
     auxSpiCnt[cpu] = (auxSpiCnt[cpu] & ~mask) | (value & mask);
+
+    // Switching the slot from SPI back to ROM mode releases a held chip select, which Dementium II's save type probe
+    // relies on to end each command (melonDS)
+    if ((old & 0x2040) == 0x2040 && !(auxSpiCnt[cpu] & BIT(13)))
+        deselectAuxSpi(cpu);
+}
+
+void CartridgeNds::deselectAuxSpi(bool cpu) {
+    // Writing has to be enabled again after each write, program or erase (GBATEK)
+    if (auxWriteCount[cpu] > 0) {
+        switch (auxCommand[cpu]) {
+        case 0x01: case 0x02: case 0x0A: case 0xDB: case 0xD8:
+            writeEnable = false;
+            break;
+        }
+    }
+    auxWriteCount[cpu] = 0;
 }
 
 void CartridgeNds::writeRomCmdOutL(bool cpu, uint32_t mask, uint32_t value) {
@@ -1454,7 +1472,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
 
             default:
                 LOG_CRIT("Write to AUX SPI with unknown EEPROM 0.5KB command: 0x%X\n", auxCommand[cpu]);
-                auxSpiData[cpu] = 0;
+                auxSpiData[cpu] = 0xFF;
                 break;
             }
             break;
@@ -1500,7 +1518,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
 
             default:
                 LOG_CRIT("Write to AUX SPI with unknown EEPROM/FRAM command: 0x%X\n", auxCommand[cpu]);
-                auxSpiData[cpu] = 0;
+                auxSpiData[cpu] = 0xFF;
                 break;
             }
             break;
@@ -1607,15 +1625,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
         auxWriteCount[cpu]++;
     }
     else { // Deselect chip
-        // Writing has to be enabled again after each write, program or erase (GBATEK)
-        if (auxWriteCount[cpu] > 0) {
-            switch (auxCommand[cpu]) {
-            case 0x01: case 0x02: case 0x0A: case 0xDB: case 0xD8:
-                writeEnable = false;
-                break;
-            }
-        }
-        auxWriteCount[cpu] = 0;
+        deselectAuxSpi(cpu);
     }
 }
 

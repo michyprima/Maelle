@@ -222,6 +222,7 @@ private:
     void scheduleWord(bool cpu, uint32_t delay = 0);
     void checkWord();
     void growFlashSave(uint32_t address);
+    void deselectAuxSpi(bool cpu);
     uint8_t readSaveStatus();
     bool isWriteProtected(uint32_t address);
     bool encrypted[2] = {}, dsiKey[2] = {};
