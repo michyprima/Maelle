@@ -427,6 +427,8 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyFastHold", &keyBinds[INPUT_FAST_HOLD], false, true),
         Setting("keyFastToggle", &keyBinds[INPUT_FAST_TOGG], false, true),
         Setting("keyScreenSwap", &keyBinds[INPUT_SCRN_SWAP], false, true),
+        Setting("keyRotateCw", &keyBinds[INPUT_ROTATE_CW], false, true),
+        Setting("keyRotateCcw", &keyBinds[INPUT_ROTATE_CCW], false, true),
         Setting("keyQuickSave", &keyBinds[INPUT_QUICK_SAVE], false, true),
         Setting("keyQuickLoad", &keyBinds[INPUT_QUICK_LOAD], false, true),
         Setting("keyNewState", &keyBinds[INPUT_NEW_STATE], false, true),
@@ -439,6 +441,8 @@ void ConsoleUI::initialize(int width, int height, std::string root, std::string 
         Setting("keyFastHoldCombo", &keyCombos[INPUT_FAST_HOLD - INPUT_MENU], false, true),
         Setting("keyFastToggleCombo", &keyCombos[INPUT_FAST_TOGG - INPUT_MENU], false, true),
         Setting("keyScreenSwapCombo", &keyCombos[INPUT_SCRN_SWAP - INPUT_MENU], false, true),
+        Setting("keyRotateCwCombo", &keyCombos[INPUT_ROTATE_CW - INPUT_MENU], false, true),
+        Setting("keyRotateCcwCombo", &keyCombos[INPUT_ROTATE_CCW - INPUT_MENU], false, true),
         Setting("keyQuickSaveCombo", &keyCombos[INPUT_QUICK_SAVE - INPUT_MENU], false, true),
         Setting("keyQuickLoadCombo", &keyCombos[INPUT_QUICK_LOAD - INPUT_MENU], false, true),
         Setting("keyNewStateCombo", &keyCombos[INPUT_NEW_STATE - INPUT_MENU], false, true),
@@ -1155,6 +1159,13 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             // Toggle between favoring the top or bottom screen, keeping how much
             static const int swapped[] = { 1, 2, 1, 4, 3 };
             ScreenLayout::screenSizing = swapped[ScreenLayout::screenSizing % 5];
+            changed = true;
+        }
+        else if (hotkeyPressed(INPUT_ROTATE_CW, pressed, held) || hotkeyPressed(INPUT_ROTATE_CCW, pressed, held)) {
+            // Toggle between no rotation and the hotkey's rotation, for games that are held sideways only some of the
+            // time and for software without its own settings like DSi menu titles
+            int rotation = hotkeyPressed(INPUT_ROTATE_CW, pressed, held) ? 1 : 2;
+            ScreenLayout::screenRotation = (ScreenLayout::screenRotation == rotation) ? 0 : rotation;
             changed = true;
         }
         else if (romLoaded() && hotkeyPressed(INPUT_QUICK_SAVE, pressed, held)) {
@@ -2426,6 +2437,7 @@ void ConsoleUI::settingsMenu() {
         "Right Button", "Left Button", "Up Button", "Down Button",
         "R Button", "L Button", "X Button", "Y Button", "Menu Button",
         "Fast Forward Hold", "Fast Forward Toggle", "Screen Swap Toggle",
+        "Rotate Clockwise", "Rotate Counter-Clockwise",
         "Quick Save", "Quick Load", "New Save State", "Save States",
         "Blow into Mic", "Pointer Touch",
         "Sunlight Up", "Sunlight Down", "Green Fret", "Red Fret", "Yellow Fret", "Blue Fret",
