@@ -53,7 +53,7 @@ static const char *const osNames[1] = { "" };
 #endif
 
 namespace Sampler {
-    static const uint32_t LINK_START = 0x02000000, TEXT_SIZE = 0x200000;
+    static const uint32_t LINK_START = 0x02000000, TEXT_SIZE = 0x300000;
     static const uint32_t OS_START = 0x01000000, OS_SIZE = 0x100000;
     static uint32_t textStart;
     static uint32_t text[TEXT_SIZE >> 4]; // The app's code, in 16-byte buckets
