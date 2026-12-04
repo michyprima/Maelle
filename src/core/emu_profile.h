@@ -100,6 +100,8 @@ struct Draw2DTimes {
     uint32_t firstStart, firstEnd, lastEnd; // When the first scanline started and ended, and when the last one ended
     uint32_t busy; // Drawing scanlines, without waiting for 3D; this includes any time other threads took the core
     uint32_t longTime, longLines; // Within that: scanlines over 150 microseconds, so likely interrupted, and their count
+    uint16_t lineDone[192]; // When each scanline was finished, in microseconds since the frame started
+    uint16_t lineWait3D[192]; // How long each scanline waited for its 3D line, in microseconds
     uint32_t awayLines; // Scanlines drawn by a thread other than the engine's own
     uint32_t atMiddle; // Scanlines finished when the emulator reached scanline 96
 };
@@ -115,6 +117,7 @@ struct EmuFrameRecord {
     uint32_t taskTime[64]; // Time in each scheduled task during the frame, in microseconds
     Draw2DTimes draw2D[2]; // How each 2D engine drew the frame
     uint32_t reachedMiddle, reachedEnd; // When the emulator reached scanlines 96 and 192
+    uint16_t emuLine[193]; // When the emulator reached each scanline, in microseconds since the frame started
 };
 namespace EmuProfile {
     static const int RECORDS = 256;
@@ -125,7 +128,8 @@ namespace EmuProfile {
     extern Draw2DTimes draw2D[2];
     extern uint32_t frameStart, reachedMiddle, reachedEnd;
     uint32_t sinceFrameStart(uint32_t time);
-    void drawn2D(int engine, bool away, uint32_t start, uint32_t waited3D);
+    void drawn2D(int engine, bool away, uint32_t start, uint32_t waited3D, int line);
+    extern uint16_t emuLine[193];
 
     // A log of compiled JIT blocks and resets, so the frame tracer can match samples in generated code to guest code
     // Each entry is a word with the type, CPU and opcode count, then the record count, guest address (bit 0 set for

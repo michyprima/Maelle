@@ -626,6 +626,9 @@ void Gpu::scanline355() {
         core->ndma[0].trigger(0x8);
 
     // Move to the next scanline
+#if defined(PROFILE_EMU) && defined(HEARTBEAT)
+    if (vCount < 192) EmuProfile::emuLine[vCount + 1] = std::min<uint32_t>(EmuProfile::sinceFrameStart(OSGetSystemTick()), 0xFFFF);
+#endif
     switch (++vCount) {
     case 192: // End of visible scanlines
         core->input.update();
@@ -1021,7 +1024,8 @@ bool Gpu::fastEntry(int engine) {
     drawer->drawScanline(entry.value, entry.mask);
     if (entry.index) captureLine(entry.mask, entry.value, drawer->getRawLine(), true);
 #if defined(PROFILE_EMU) && defined(HEARTBEAT)
-    EmuProfile::drawn2D(engine, OSGetCoreId() != (engine ? 2 : 0), lineStart, Heartbeat::values[HB_3D_WAIT_US] - waitStart);
+    EmuProfile::drawn2D(engine, OSGetCoreId() != (engine ? 2 : 0), lineStart, Heartbeat::values[HB_3D_WAIT_US] - waitStart,
+        entry.value);
 #endif
 #ifdef FAST2D_CHECK
     check("after");

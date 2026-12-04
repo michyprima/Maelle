@@ -2157,6 +2157,17 @@ int logHeartbeat(int, void *) {
                 char label[32];
                 snprintf(label, sizeof(label), "slow frame %u", r.frame);
                 frameLine(label, r, 1);
+                // Every 16th scanline: when the emulator passed it, when engine A finished it, and engine A's 3D wait
+                // for the 16 scanlines up to it, in microseconds since the frame started
+                std::string timeline = "     lines emu/A/wait3D:";
+                for (int y = 16; y <= 192; y += 16) {
+                    uint32_t wait = 0;
+                    for (int k = y - 16; k < y; k++) wait += r.draw2D[0].lineWait3D[k];
+                    char part[40];
+                    snprintf(part, sizeof(part), " %d:%u/%u/%u", y, r.emuLine[y], r.draw2D[0].lineDone[y - 1], wait);
+                    timeline += part;
+                }
+                fprintf(file, "%s\n", timeline.c_str());
             }
         }
         lastRecord = count;

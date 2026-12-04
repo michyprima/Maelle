@@ -44,12 +44,13 @@ volatile uint32_t EmuProfile::recordCount = 0;
 
 Draw2DTimes EmuProfile::draw2D[2];
 uint32_t EmuProfile::frameStart = 0, EmuProfile::reachedMiddle = 0, EmuProfile::reachedEnd = 0;
+uint16_t EmuProfile::emuLine[193];
 
 uint32_t EmuProfile::sinceFrameStart(uint32_t time) {
     return OSTicksToMicroseconds(uint32_t(time - frameStart));
 }
 
-void EmuProfile::drawn2D(int engine, bool away, uint32_t start, uint32_t waited3D) {
+void EmuProfile::drawn2D(int engine, bool away, uint32_t start, uint32_t waited3D, int line) {
     // Add a finished scanline to its engine's times, leaving out time spent waiting for 3D
     uint32_t end = OSGetSystemTick();
     uint32_t total = OSTicksToMicroseconds(uint32_t(end - start));
@@ -66,6 +67,10 @@ void EmuProfile::drawn2D(int engine, bool away, uint32_t start, uint32_t waited3
         times.longLines++;
     }
     if (away) times.awayLines++;
+    if (line >= 0 && line < 192) {
+        times.lineDone[line] = std::min<uint32_t>(times.lastEnd, 0xFFFF);
+        times.lineWait3D[line] = std::min<uint32_t>(waited3D, 0xFFFF);
+    }
 }
 
 void EmuProfile::recordFrame(uint32_t frame, uint32_t ringLevel, bool ringLow) {
@@ -81,6 +86,7 @@ void EmuProfile::recordFrame(uint32_t frame, uint32_t ringLevel, bool ringLow) {
     record.draw2D[1] = draw2D[1];
     record.reachedMiddle = reachedMiddle;
     record.reachedEnd = reachedEnd;
+    memcpy(record.emuLine, emuLine, sizeof(emuLine));
     record.ringLevel = ringLevel;
     record.ringLow = ringLow;
     for (int i = 0; i < 64; i++) {
