@@ -130,6 +130,7 @@ private:
     std::condition_variable frameCond;
 
     int frames = 0;
+    int captureFrames = 0; // Frames left that are drawn even when skipping, after a display capture
     bool gbaBlock = true;
     bool displayCapture = false;
     uint8_t dirty3D = 0;

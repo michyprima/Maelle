@@ -576,8 +576,10 @@ void Gpu::scanline256() {
         core->ndma[0].trigger(0x7);
 
         // Start a display capture at the beginning of the frame if one was requested
-        if (vCount == 0 && (dispCapCnt & BIT(31)))
+        if (vCount == 0 && (dispCapCnt & BIT(31))) {
             displayCapture = true;
+            captureFrames = 3;
+        }
 
         // Perform a display capture, unless engine A's thread already did with the same settings
         // In fast 2D mode, the thread always does it when it draws the scanline
@@ -778,8 +780,12 @@ void Gpu::scanline355() {
         core->gpu2D[1].setFramebuffer(nullptr);
 
         // Update the frame count to skip frames when non-zero
-        if (frames++ >= Settings::frameskip)
+        // Games that show 3D on both screens draw it on one each frame and capture it to show on the other, which a
+        // skipped frame leaves black or garbled, since its 2D and 3D aren't drawn; so frames aren't skipped while the
+        // game captures, nor for 3 frames after its last capture, which covers games capturing every other frame
+        if (frames++ >= Settings::frameskip || captureFrames)
             frames = 0;
+        if (captureFrames) captureFrames--;
 
         // Apply cheats and stop execution in case the frontend needs to do things
         core->actionReplay.applyCheats();
