@@ -986,6 +986,49 @@ void Gpu2D::drawExtended(int bg, int line) {
             return endExtended(bg);
         }
 
+        // Turned a quarter, X stays the same along the line and only Y moves, like Bowser's Inside Story's Giant Battles
+        // with the DS held sideways, so the tile and its palette are only looked up again when Y reaches another tile,
+        // giving the same pixels as the loop below
+        if (bgPA[bg - 2] == 0) {
+            bool wrap = bgCnt[bg] & BIT(13);
+            int x = rotscaleX >> 8;
+            if (wrap)
+                x &= size - 1;
+            else if (x < 0 || size_t(x) >= size)
+                return endExtended(bg);
+            int lastRow = INT32_MIN; // The tile row read last, in source pixels / 8
+            uint32_t rowAddr = 0; // The tile's address for the pixel's column, before the row within the tile
+            bool flipY = false, skip = false;
+
+            for (int i = 0; i < 256; i++) {
+                int y = (rotscaleY += bgPC[bg - 2]) >> 8;
+                if (wrap)
+                    y &= size - 1;
+                else if (y < 0 || size_t(y) >= size)
+                    continue;
+
+                // Read the tile when the line moves into another one
+                if ((y >> 3) != lastRow) {
+                    lastRow = y >> 3;
+                    uint16_t tile = core->memory.read<uint16_t>(0, tileBase + ((y / 8) * (size / 8) + (x / 8)) * 2);
+                    skip = false;
+                    if (dispCnt & BIT(30)) {
+                        if (!extPalettes[bg]) { skip = true; continue; }
+                        pal = &extPalettes[bg][(tile >> 3) & 0x1E00];
+                    }
+                    flipY = tile & BIT(11);
+                    rowAddr = indexBase + (tile & 0x3FF) * 64 + (((tile & BIT(10)) ? (7 - x) : x) & 7);
+                }
+                if (skip) continue;
+
+                // Read the palette index for the pixel and draw it if it isn't transparent
+                uint8_t index = core->memory.read<uint8_t>(0, rowAddr + ((flipY ? (7 - y) : y) & 7) * 8);
+                if (index)
+                    drawBgPixel(bg, line, i, U8TO16(pal, index * 2) | BIT(15));
+            }
+            return endExtended(bg);
+        }
+
         // Draw a line of the layer
         for (int i = 0; i < 256; i++) {
             // Increment the rotscaled coordinates and remove the fraction
