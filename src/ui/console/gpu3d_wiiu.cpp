@@ -68,7 +68,7 @@ char gpu3dDraw[512];
 
 extern const uint8_t gpu3d_color_gsh[], gpu3d_modulate_gsh[], gpu3d_decal_gsh[], gpu3d_modtrans_gsh[], gpu3d_edge_gsh[],
     gpu3d_fog_gsh[], gpu3d_aa_gsh[], gpu3d_toon_gsh[], gpu3d_pack_gsh[], gpu3d_clear_gsh[], gpu3d_fill_gsh[], gpu3d_copy_gsh[],
-    gpu3d_toontrans_gsh[];
+    gpu3d_toontrans_gsh[], gpu3d_rows_gsh[];
 
 std::mutex gx2Mutex;
 
@@ -100,6 +100,29 @@ FORCE_INLINE void copyVertex(GpuVertex &out, const GpuVertex &in) {
     to[6] = from[6]; to[7] = from[7]; to[8] = from[8]; to[9] = from[9]; to[10] = from[10]; to[11] = from[11];
 }
 
+// A quad over part of a polygon's row, for polygons drawn a row at a time; gpu3d_rows.vsh makes its 4 corners from it,
+// so the CPU writes one of these instead of 4 vertices, and works out the values once for the row instead of at each
+// corner. Values change linearly along the span, so each is given where the span starts and how much it changes to its
+// end, which the shader scales by how far along each corner is
+struct alignas(32) RowRecord {
+    float place[4]; // The quad's first and last X, its row and W
+    float depth[4]; // Where the span starts, 1 over its length (0 for one pixel), and the depth position at its start and change
+    float tex[4]; // S at the start and its change, then T, in texels
+    float rg[4]; // Red at the start and its change, then green
+    float b[4]; // Blue at the start and its change, then alpha and the ID and flags
+    float attr[4]; // The second depth value at the start and its change, then the first one, and nothing
+    float bounds[4]; // The lowest S and T texels the polygon can read, then the highest
+    float edge[4]; // The edge coverage value at the quad's first and last X, for anti-aliasing, then nothing
+};
+static_assert(sizeof(RowRecord) == 128, "RowRecord must fill 4 cache blocks");
+
+FORCE_INLINE void copyRow(RowRecord &out, const RowRecord &in) {
+    typedef double __attribute__((__may_alias__)) Pair;
+    const Pair *from = (const Pair*)&in;
+    Pair *to = (Pair*)&out;
+    for (int i = 0; i < 16; i++) to[i] = from[i];
+}
+
 // Color levels as the shaders take them, looked up since converting an integer to a float goes through memory
 struct ColorLevels {
     float levels[64];
@@ -124,6 +147,7 @@ struct GpuDraw {
     bool split; // Whether pixels can be opaque or translucent, so they're drawn separately to follow different rules
     bool lines; // Whether this draws the edges of wireframe polygons as lines, instead of triangles
     bool quads; // Whether this draws polygons a row at a time as quads, 4 vertices each instead of 6 for 2 triangles
+    bool rows; // Whether this draws polygons a row at a time from row records, its first and count counting those
 
     GX2PrimitiveMode primitive() const {
         return lines ? GX2_PRIMITIVE_MODE_LINES : quads ? GX2_PRIMITIVE_MODE_QUADS : GX2_PRIMITIVE_MODE_TRIANGLES;
@@ -147,6 +171,7 @@ public:
 private:
     static const int MAX_VERTICES = 2048 * 8 * 3;
     static const int STRIP_ROWS = 2048; // The most rows polygons are drawn in a frame, see renderFrame
+    static const int MAX_ROW_QUADS = STRIP_ROWS * 3; // With anti-aliasing like the DS, a row can take 3 quads
     static const int QUAD = MAX_VERTICES; // Where the screen quad is, after the polygons
     static const int CHUNK_POLYGONS = 256; // How many polygons a frame needs to be sent in pieces
     static const uint32_t FIRST_CHUNK_VERTICES = 768, CHUNK_VERTICES = 1536; // How many vertices go in each piece
@@ -157,6 +182,7 @@ private:
 
     WHBGfxShaderGroup groups[13];
     WHBGfxShaderGroup farGroup; // The vertex color shaders with positions from the far end of the equal test's margin
+    WHBGfxShaderGroup rowGroup; // The vertex shader that makes quads from row records, used with the other pixel shaders
     GX2Sampler samplers[9];
     GX2ContextState *state = nullptr;
     GX2ColorBuffer colorBuffer;
@@ -186,6 +212,8 @@ private:
     GX2Surface resolved; // The averaged colors, before they're copied to the linear color buffer
     int msaaState = 0; // 0 until the multisampled buffers are first needed, then 1 if they were made or -1 if not
     GpuVertex *vertices = nullptr;
+    RowRecord *rowRecords = nullptr;
+    float (*rowCorners)[4] = nullptr; // Which end and whether the bottom, for each corner of a row record's quad
     uint16_t *edgeIndices = nullptr; // The vertices of solid polygons' edges, for finding cracks between polygons
 
     // Textures no longer used are kept by size to be decoded into again, instead of freed and allocated; up to a quarter of
@@ -265,6 +293,23 @@ bool Gpu3DWiiU::init() {
     WHBGfxInitShaderAttribute(&farGroup, "tex_bounds", 0, offsetof(GpuVertex, bounds), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
     if (!WHBGfxInitFetchShader(&farGroup)) return false;
     farGroup.pixelShader->regs.cb_shader_mask = 0xFF;
+
+    // The row shader reads its corners from a buffer of 4 vertices, and the records once for each instance, one a quad
+    if (!WHBGfxLoadGFDShaderGroup(&rowGroup, 0, gpu3d_rows_gsh)) return false;
+    WHBGfxInitShaderAttribute(&rowGroup, "corner", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_place", 2, offsetof(RowRecord, place), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_depth", 2, offsetof(RowRecord, depth), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_tex", 2, offsetof(RowRecord, tex), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_rg", 2, offsetof(RowRecord, rg), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_b", 2, offsetof(RowRecord, b), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_attr", 2, offsetof(RowRecord, attr), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_bounds", 2, offsetof(RowRecord, bounds), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitShaderAttribute(&rowGroup, "row_edge", 2, offsetof(RowRecord, edge), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    for (uint32_t i = 1; i < rowGroup.numAttributes; i++) {
+        rowGroup.attributes[i].type = GX2_ATTRIB_INDEX_PER_INSTANCE;
+        rowGroup.attributes[i].aluDivisor = 1;
+    }
+    if (!WHBGfxInitFetchShader(&rowGroup)) return false;
 
     // Set up nearest-neighbor samplers for each combination of clamping, repeating and flipping
     static const GX2TexClampMode modes[] = { GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_CLAMP_MODE_MIRROR };
@@ -467,6 +512,13 @@ bool Gpu3DWiiU::init() {
     // Allocate the vertex buffer and a context state of its own, so the UI's state isn't disturbed
     // There's room for a screen-sized quad at the end, for edge marking, fog, and clearing shadow marks
     vertices = (GpuVertex*)MEMAllocFromDefaultHeapEx((MAX_VERTICES + 6) * sizeof(GpuVertex), GX2_VERTEX_BUFFER_ALIGNMENT);
+    rowRecords = (RowRecord*)MEMAllocFromDefaultHeapEx(MAX_ROW_QUADS * sizeof(RowRecord), GX2_VERTEX_BUFFER_ALIGNMENT);
+    rowCorners = (float(*)[4])MEMAllocFromDefaultHeapEx(4 * sizeof(float[4]), GX2_VERTEX_BUFFER_ALIGNMENT);
+    if (!vertices || !rowRecords || !rowCorners) return false;
+    // Going around the quad from the top left, like the vertices of quads drawn from vertices
+    static const float corners[4][4] = { { 0, 0, 0, 0 }, { 0, 1, 0, 0 }, { 1, 1, 0, 0 }, { 1, 0, 0, 0 } };
+    memcpy(rowCorners, corners, sizeof(corners));
+    DCFlushRange(rowCorners, sizeof(corners));
     edgeIndices = (uint16_t*)MEMAllocFromDefaultHeapEx(MAX_EDGE_INDICES * sizeof(uint16_t), GX2_INDEX_BUFFER_ALIGNMENT);
     if (!edgeIndices) return false;
     state = (GX2ContextState*)MEMAllocFromDefaultHeapEx(sizeof(GX2ContextState), GX2_CONTEXT_STATE_ALIGNMENT);
@@ -959,6 +1011,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     }
 
     uint32_t count = 0; // Vertices built
+    uint32_t rowCount = 0; // Row records built
+    float rowParams[] = { xScale, yScale, 0.5f - EDGE_BIAS, EDGE_BIAS, -1.0f, 1000.0f, 0, 0 };
 
     // How the polygons are drawn to the color, attributes and depth buffers for a pass, set up after clearing them
     GX2ChannelMask colorMask = GX2_CHANNEL_MASK_RGBA;
@@ -987,6 +1041,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
             GX2_BLEND_COMBINE_MODE_ADD, TRUE, GX2_BLEND_MODE_ONE, GX2_BLEND_MODE_ONE, GX2_BLEND_COMBINE_MODE_MAX);
         GX2SetAttribBuffer(0, (QUAD + 6) * sizeof(GpuVertex), sizeof(GpuVertex), vertices);
+        GX2SetAttribBuffer(1, 4 * sizeof(float[4]), sizeof(float[4]), rowCorners);
         GX2SetPixelUniformReg(8, 8, attribEncode);
 
         if (bitmap) {
@@ -1022,12 +1077,29 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         }
     };
 
+    // Set a group's shaders for a draw, which takes its vertex shader from the row shader if it's drawn from row records
+    auto setShaders = [&](WHBGfxShaderGroup &group, const GpuDraw &draw) {
+        WHBGfxShaderGroup &vertex = draw.rows ? rowGroup : group;
+        GX2SetFetchShader(&vertex.fetchShader);
+        GX2SetVertexShader(vertex.vertexShader);
+        GX2SetPixelShader(group.pixelShader);
+        if (draw.rows) GX2SetVertexUniformReg(0, 8, rowParams);
+    };
+
+    // Draw a draw's vertices, or its row records, each an instance of a 4-corner quad; draws of nothing are skipped
+    auto drawDraw = [&](const GpuDraw &draw) {
+        if (!draw.rows) {
+            drawVertices(draw.primitive(), draw.count, draw.first);
+        }
+        else if (draw.count) {
+            GX2SetAttribBuffer(2, draw.count * sizeof(RowRecord), sizeof(RowRecord), &rowRecords[draw.first]);
+            GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, draw.count);
+        }
+    };
+
     // Set the shaders and textures for a group of triangles
     auto bindDraw = [&](GpuDraw &draw) {
-        WHBGfxShaderGroup &group = groups[draw.shader];
-        GX2SetFetchShader(&group.fetchShader);
-        GX2SetVertexShader(group.vertexShader);
-        GX2SetPixelShader(group.pixelShader);
+        setShaders(groups[draw.shader], draw);
         if (draw.texture) {
             // The shaders take texture coordinates in texels, and are given the size of a texel
             float texelSize[] = { 1.0f / draw.texture->surface.width, 1.0f / draw.texture->surface.height, 0, 0 };
@@ -1055,7 +1127,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
         GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
             NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-        drawVertices(draw.primitive(), draw.count, draw.first);
+        drawDraw(draw);
         GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
     };
 
@@ -1091,7 +1163,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         {
             float lo[8], hi[8];
             for (int c = 0; c < 8; c++) { lo[c] = 1e30f; hi[c] = -1e30f; }
-            for (uint32_t v = draw.first; v < draw.first + draw.count && v < MAX_VERTICES; v++) {
+            for (uint32_t v = draw.first; !draw.rows && v < draw.first + draw.count && v < MAX_VERTICES; v++) {
                 GpuVertex &vtx = vertices[v];
                 float p[8] = { vtx.pos[0] / vtx.pos[3], vtx.pos[1] / vtx.pos[3], vtx.pos[3], vtx.tex[0], vtx.tex[1],
                     vtx.tex[2], vtx.bounds[0], vtx.bounds[2] };
@@ -1111,7 +1183,6 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 ci(hi[4] * 1000), ci(lo[5] * 1000), ci(hi[5] * 1000), ci(lo[6] * 1000), ci(hi[7] * 1000));
         }
 #endif
-        GX2PrimitiveMode primitive = draw.primitive();
         GX2CompareFunction func = wBuffer ? (draw.depthEqual ? GX2_COMPARE_FUNC_GEQUAL : GX2_COMPARE_FUNC_GREATER) :
             (draw.depthEqual ? GX2_COMPARE_FUNC_LEQUAL : GX2_COMPARE_FUNC_LESS);
 
@@ -1135,7 +1206,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
             GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-            drawVertices(primitive, draw.count, draw.first);
+            drawDraw(draw);
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
         }
         bindDraw(draw);
@@ -1194,7 +1265,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
             GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-            drawVertices(draw.primitive(), draw.count, draw.first);
+            drawDraw(draw);
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
 
             // Then draw them where the marks are left, like translucent pixels, removing the marks they draw over;
@@ -1208,7 +1279,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetStencilMask(0x80, 0xFF, draw.stencil & 0x7F, 0x80, 0xFF, draw.stencil & 0x7F);
             GX2SetTargetChannelMasks(colorMask, (attribs && draw.depthWrite) ? GX2_CHANNEL_MASK_G : NO_CHANNELS,
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-            drawVertices(draw.primitive(), draw.count, draw.first);
+            drawDraw(draw);
             return;
         }
         if (draw.split) {
@@ -1223,16 +1294,13 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetStencilMask(stencilTest, stencilWrite, draw.stencil & 0x3F, stencilTest, stencilWrite, draw.stencil & 0x3F);
             GX2SetTargetChannelMasks(colorMask, attribs ? GX2_CHANNEL_MASK_RGBA : NO_CHANNELS,
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-            drawVertices(primitive, draw.count, draw.first);
+            drawDraw(draw);
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
             if (draw.shader != 1 && draw.shader != 7) return;
             if (equalMarks) {
                 // Translucent pixels aren't drawn over ones from the same ID, which the marks can't test with, so
                 // the marks over those are cleared first
-                WHBGfxShaderGroup &group = groups[0];
-                GX2SetFetchShader(&group.fetchShader);
-                GX2SetVertexShader(group.vertexShader);
-                GX2SetPixelShader(group.pixelShader);
+                setShaders(groups[0], draw);
                 GX2SetDepthStencilControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS, TRUE, FALSE,
                     GX2_COMPARE_FUNC_EQUAL, GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_REPLACE,
                     GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP,
@@ -1241,13 +1309,10 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
                 GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
                     NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-                drawVertices(primitive, draw.count, draw.first);
+                drawDraw(draw);
                 GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
             }
-            WHBGfxShaderGroup &trans = groups[draw.shader == 7 ? 12 : 3];
-            GX2SetFetchShader(&trans.fetchShader);
-            GX2SetVertexShader(trans.vertexShader);
-            GX2SetPixelShader(trans.pixelShader);
+            setShaders(groups[draw.shader == 7 ? 12 : 3], draw);
         }
         if (draw.translucent && !equalMarks && clearUnblended) {
             // A translucent pixel over one with alpha 0 isn't blended on the DS, so its color is written as it is, which
@@ -1264,7 +1329,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetStencilMask(0x40, 0x80, 0x80, 0x40, 0x80, 0x80); // No translucent flag; set the top bit
             GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-            drawVertices(primitive, draw.count, draw.first);
+            drawDraw(draw);
             GX2SetViewport(0, 0, width, height, 0, 1);
 
             // The reference has no top bit, so it passes where the bit differs from it and writes it cleared
@@ -1276,7 +1341,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetStencilMask(0x80, 0xFF, draw.stencil, 0x80, 0xFF, draw.stencil);
             GX2SetTargetChannelMasks(colorMask, !attribs ? NO_CHANNELS : draw.depthWrite ? GX2_CHANNEL_MASK_G :
                 NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-            drawVertices(primitive, draw.count, draw.first);
+            drawDraw(draw);
             GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x01, FALSE, TRUE);
         }
         GX2SetDepthStencilControl(TRUE, draw.depthWrite, func, TRUE, FALSE, stencilFunc, GX2_STENCIL_FUNCTION_REPLACE,
@@ -1289,7 +1354,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         GX2SetTargetChannelMasks(colorMask, !attribs ? NO_CHANNELS : draw.solid ? GX2_CHANNEL_MASK_RGBA :
             draw.depthWrite ? GX2_CHANNEL_MASK_G : NO_CHANNELS,
             NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
-        drawVertices(primitive, draw.count, draw.first);
+        drawDraw(draw);
     };
 
     // On heavy frames, the polygons built so far are sent in pieces while the rest are built, so the GPU draws them
@@ -1301,7 +1366,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 #endif
     bool started = false;
     size_t sentDraws = 0, sentTextures = 0;
-    uint32_t sentVertices = 0;
+    uint32_t sentVertices = 0, sentRows = 0;
     std::unique_lock<std::mutex> guard(gx2Mutex, std::defer_lock);
     HB_TIMER(hbDraw);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
@@ -1358,6 +1423,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         if (fogUpdated)
             GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, fogTexture.surface.image, fogTexture.surface.imageSize);
         GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, &vertices[QUAD], 6 * sizeof(GpuVertex));
+        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, rowCorners, 4 * sizeof(float[4]));
         started = true;
     };
     auto showBuilt = [&]() {
@@ -1368,6 +1434,10 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, &vertices[sentVertices],
                 (count - sentVertices) * sizeof(GpuVertex));
         sentVertices = count;
+        if (rowCount > sentRows)
+            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, &rowRecords[sentRows],
+                (rowCount - sentRows) * sizeof(RowRecord));
+        sentRows = rowCount;
     };
     auto sendBuilt = [&]() {
         showBuilt();
@@ -1472,7 +1542,13 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             // past a budget of rows a frame, the rest are drawn as triangles too. Only quads are, like sprites: the
             // triangles of models drawn without perspective are flat too, but their edges are mostly shared, and
             // there can be so many that drawing them a row at a time slowed New Super Mario Bros.' intro to about 52 fps
-            bool strips = false, sized = false;
+            // Most are drawn from row records, which the row shader makes quads from; polygons with the equal depth test
+            // also need positions at the far end of its margin, and shadows are drawn in passes with marks, so those
+            // keep writing vertices, as do debug builds that save the vertices the GPU was given
+            bool strips = false, sized = false, records = !draw.depthEqual && !draw.shadow;
+#ifdef GPU_DUMP
+            records = false;
+#endif
             if (textured && polygon->size >= 4) {
                 Vertex &a = vertex(0), &b = vertex(1), &c = vertex(2);
                 float bx = b.x - a.x, by = b.y - a.y, cx = c.x - a.x, cy = c.y - a.y;
@@ -1504,11 +1580,13 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 strips = false;
 #else
                 strips = !wireframe && flat && slanted && sized && stripRows + rows <= STRIP_ROWS &&
-                    count + rows * quads * 4 <= MAX_VERTICES;
+                    (records ? (rowCount + rows * quads <= MAX_ROW_QUADS) : (count + rows * quads * 4 <= MAX_VERTICES));
 #endif
                 if (strips) stripRows += rows;
             }
-            draw.quads = strips;
+            draw.rows = strips && records;
+            draw.quads = strips && !records;
+            if (draw.rows) draw.first = rowCount;
 
             // At high resolution, flat polygons only read the texels their native pixels would, so the pixels in
             // between don't show texels the DS never draws, like the next image in a texture atlas
@@ -1645,7 +1723,9 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 
                 for (int line = top; line < bottom; line++) {
                     Span span;
+                    HB_TICK_TIMER(hbSpan);
                     renderer->getSpan(line, i, span);
+                    HB_ADD_TICKS(HB_GPU_SPAN_US, hbSpan);
                     int x1 = span.x1, x2 = span.x2, x3 = span.x3, x4 = span.x4;
                     int left = blended ? x1 : span.x1e, right = std::min<int>(blended ? x4 : span.x4e, 256 << shift);
                     if (right <= left) continue;
@@ -1657,6 +1737,40 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     };
                     float margin = 1.0f / 512 - 1.0f / (32 * std::max(x4 - x1, 1));
 
+                    // Row records give each value where the span starts and how much it changes to its end, the same
+                    // for all of the row's quads, so they're worked out once; the shader takes the fraction of the way
+                    // along the span each corner is, so it's given 1 over the span's length
+                    RowRecord base;
+                    if (draw.rows) {
+                        auto start = [](const uint32_t (&ends)[2]) { return float(int32_t(ends[0])); };
+                        auto change = [](const uint32_t (&ends)[2]) {
+                            return float(int32_t(ends[1])) - float(int32_t(ends[0]));
+                        };
+                        float z = start(span.ze), dz = change(span.ze);
+                        base.depth[0] = x1;
+                        base.depth[1] = (x4 > x1) ? 1.0f / (x4 - x1) : 0.0f;
+                        base.depth[2] = wBuffer ? (minW / w) * w : z / 0x1000000 * w;
+                        base.depth[3] = wBuffer ? 0.0f : dz / 0x1000000 * w;
+                        base.tex[0] = start(span.se) / 16 - margin;
+                        base.tex[1] = change(span.se) / 16;
+                        base.tex[2] = start(span.te) / 16 - margin;
+                        base.tex[3] = change(span.te) / 16;
+                        base.rg[0] = start(span.re) / (8 * 63.0f);
+                        base.rg[1] = change(span.re) / (8 * 63.0f);
+                        base.rg[2] = start(span.ge) / (8 * 63.0f);
+                        base.rg[3] = change(span.ge) / (8 * 63.0f);
+                        base.b[0] = start(span.be) / (8 * 63.0f);
+                        base.b[1] = change(span.be) / (8 * 63.0f);
+                        base.b[2] = converted[0].color[3];
+                        base.b[3] = converted[0].attrib[0];
+                        base.attr[0] = wBuffer ? w : z * w;
+                        base.attr[1] = wBuffer ? 0.0f : dz * w;
+                        base.attr[2] = wBuffer ? 1.0f : w;
+                        base.attr[3] = 0.0f;
+                        memcpy(base.bounds, converted[0].bounds, sizeof(base.bounds));
+                        base.edge[2] = base.edge[3] = 0.0f;
+                    }
+
                     // Add a quad over part of the row, with the edge coverage changing linearly between 2 points, or
                     // full coverage without them
                     auto addQuad = [&](int from, int to, float ca, float va, float cb, float vb) {
@@ -1667,31 +1781,52 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                             return cover / 63 - 0.5f;
                         };
 
-                        // Make the corners: top left, top right, bottom left, bottom right
-                        GpuVertex corners[4];
-                        for (int c = 0; c < 4; c++) {
-                            float x = (c & 1) ? to : from, y = line + (c >> 1);
-                            float at = x - EDGE_BIAS; // Where the DS samples for the GPU pixel centers
-                            GpuVertex &out = corners[c];
-                            copyVertex(out, converted[0]);
-                            place(out, x, y, value(span.ze, at), w);
-                            out.tex[0] = value(span.se, at) / 16 - margin;
-                            out.tex[1] = value(span.te, at) / 16 - margin;
-                            out.tex[2] = edge(at);
-                            out.tex[3] = out.attrib[1] = 1000.0f;
-                            out.color[0] = value(span.re, at) / (8 * 63.0f);
-                            out.color[1] = value(span.ge, at) / (8 * 63.0f);
-                            out.color[2] = value(span.be, at) / (8 * 63.0f);
+                        // A row record only needs where the quad is and its edge coverage at each end, claiming its
+                        // cache blocks before writing it
+                        if (draw.rows) {
+                            RowRecord &out = rowRecords[rowCount++];
+                            claimBlock(&out.place);
+                            claimBlock(&out.tex);
+                            claimBlock(&out.b);
+                            claimBlock(&out.bounds);
+                            copyRow(out, base);
+                            out.place[0] = from;
+                            out.place[1] = to;
+                            out.place[2] = line;
+                            out.place[3] = w;
+                            out.edge[0] = edge(from - EDGE_BIAS);
+                            out.edge[1] = edge(to - EDGE_BIAS);
+                            return;
                         }
 
-                        // Add it as a quad, going around it, claiming the vertices' cache blocks before writing them
-                        static const int order[4] = { 0, 2, 3, 1 };
+                        // Add it as a quad, going around it from the top left, claiming the vertices' cache blocks before
+                        // writing them
+                        GpuVertex *out = &vertices[count];
                         for (int c = 0; c < 4; c++) {
-                            GpuVertex &out = vertices[count++];
-                            claimBlock(&out);
-                            claimBlock(&out.color);
-                            claimBlock(&out.bounds);
-                            copyVertex(out, corners[order[c]]);
+                            claimBlock(&out[c]);
+                            claimBlock(&out[c].color);
+                            claimBlock(&out[c].bounds);
+                        }
+                        count += 4;
+
+                        // Make the corners at each end: a bottom corner only differs from the top one in its Y, so each
+                        // end's values are worked out once, and the top corner is copied down with its Y placed again
+                        for (int end = 0; end < 2; end++) {
+                            float x = end ? to : from;
+                            float at = x - EDGE_BIAS; // Where the DS samples for the GPU pixel centers
+                            float z = value(span.ze, at);
+                            GpuVertex &upper = out[end ? 3 : 0], &lower = out[end ? 2 : 1];
+                            copyVertex(upper, converted[0]);
+                            place(upper, x, float(line), z, w);
+                            upper.tex[0] = value(span.se, at) / 16 - margin;
+                            upper.tex[1] = value(span.te, at) / 16 - margin;
+                            upper.tex[2] = edge(at);
+                            upper.tex[3] = upper.attrib[1] = 1000.0f;
+                            upper.color[0] = value(span.re, at) / (8 * 63.0f);
+                            upper.color[1] = value(span.ge, at) / (8 * 63.0f);
+                            upper.color[2] = value(span.be, at) / (8 * 63.0f);
+                            copyVertex(lower, upper);
+                            place(lower, x, float(line + 1), z, w);
                         }
                     };
 
@@ -1726,19 +1861,19 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             // Merge the triangles into the last draw if the state is the same; a polygon that added none, like one
             // drawn a row at a time whose rows were all empty, adds no draw, unless it starts a group of shadow masks,
             // which still clears the marks
-            draw.count = count - draw.first;
+            draw.count = (draw.rows ? rowCount : count) - draw.first;
             if (!draw.count && !draw.clearMask) continue;
             GpuDraw *last = draws.empty() ? nullptr : &draws.back();
             if (last && last->shader == draw.shader && last->texture == draw.texture && last->sampler == draw.sampler &&
                     last->translucent == draw.translucent && last->depthEqual == draw.depthEqual &&
                     last->depthWrite == draw.depthWrite && last->stencil == draw.stencil && last->split == draw.split &&
                     last->shadow == draw.shadow && !draw.clearMask && last->lines == draw.lines &&
-                    last->quads == draw.quads && last->noFog == draw.noFog &&
+                    last->quads == draw.quads && last->rows == draw.rows && last->noFog == draw.noFog &&
                     last->first + last->count == draw.first && draws.size() > sentDraws)
                 last->count += draw.count;
             else
                 draws.push_back(draw);
-            if (chunked && count - sentVertices >= (started ? CHUNK_VERTICES : FIRST_CHUNK_VERTICES)) {
+            if (chunked && count - sentVertices + (rowCount - sentRows) * 4 >= (started ? CHUNK_VERTICES : FIRST_CHUNK_VERTICES)) {
                 HB_TICK_TIMER(hbSend);
                 sendChunk();
                 HB_ADD_TICKS(HB_GPU_SEND_US, hbSend);
@@ -1774,10 +1909,10 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                         compact, shift, chunked, alphaMin);
                     for (GpuDraw &draw : draws)
                         fprintf(file, "shader %d texture %ux%u sampler %d translucent %d depthEqual %d depthWrite %d solid %d "
-                            "stencil %02X shadow %d clearMask %d split %d first %u count %u\n", draw.shader,
+                            "stencil %02X shadow %d clearMask %d split %d rows %d first %u count %u\n", draw.shader,
                             draw.texture ? draw.texture->surface.width : 0, draw.texture ? draw.texture->surface.height : 0,
                             draw.sampler, draw.translucent, draw.depthEqual, draw.depthWrite, draw.solid, draw.stencil,
-                            draw.shadow, draw.clearMask, draw.split, draw.first, draw.count);
+                            draw.shadow, draw.clearMask, draw.split, draw.rows, draw.first, draw.count);
                     fclose(file);
                 }
                 OSFatal(message);
@@ -1991,7 +2126,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             for (GpuDraw &draw : draws) {
                 if (!draw.noFog) continue;
                 bindDraw(draw);
-                drawVertices(draw.primitive(), draw.count, draw.first);
+                drawDraw(draw);
             }
             HB_LAP(HB_GPU_PASS_FOG_US);
         }

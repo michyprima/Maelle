@@ -2080,8 +2080,9 @@ int logHeartbeat(int, void *) {
             per(HB_GPU_DRAW_MODTRANS_US, gpuFrames), per(HB_GPU_VTX_MODTRANS, gpuFrames), per(HB_GPU_DRAW_TOON_US, gpuFrames),
             per(HB_GPU_VTX_TOON, gpuFrames), per(HB_GPU_DRAW_SHADOW_US, gpuFrames), per(HB_GPU_VTX_SHADOW, gpuFrames));
 #endif
-        fprintf(file, "   gpu build parts per frame: before polygons %u, setup %u, vertices %u, triangles %u, sending %u, "
-            "after polygons %u, textures %u, rest %d us\n", per(HB_GPU_PRELOOP_US, gpuFrames), setupUs, vertexUs, fanUs, sendUs,
+        fprintf(file, "   gpu build parts per frame: before polygons %u, setup %u, vertices %u, triangles %u (row spans %u), sending %u, "
+            "after polygons %u, textures %u, rest %d us\n", per(HB_GPU_PRELOOP_US, gpuFrames), setupUs, vertexUs, fanUs,
+            perTicks(HB_GPU_SPAN_US, gpuFrames), sendUs,
             per(HB_GPU_POSTLOOP_US, gpuFrames), textureUs, int(per(HB_GPU_BUILD_US, gpuFrames)) -
             int(per(HB_GPU_PRELOOP_US, gpuFrames) + setupUs + vertexUs + fanUs + sendUs + per(HB_GPU_POSTLOOP_US, gpuFrames) +
             textureUs));

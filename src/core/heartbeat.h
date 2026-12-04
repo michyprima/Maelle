@@ -132,6 +132,7 @@ enum HeartbeatSlot {
     HB_UI_GPU_COPY_TV_US, // Copying the TV's frame to its scan buffer
     HB_UI_GPU_COPY_DRC_US, // Copying the gamepad's frame to its scan buffer, and swapping both
     HB_3D_SWAPS, // 3D buffer swaps the game asked for, which is how often it updates its picture
+    HB_GPU_SPAN_US, // Within writing the triangles, in time base ticks: getting the spans of polygons drawn a row at a time
     HB_COUNT
 };
 
