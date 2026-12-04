@@ -804,8 +804,11 @@ bool CartridgeNds::loadRom() {
     // Instructions alone run twice as fast on a real ARM9 as they're counted (a SUBS/BNE loop takes 2 ticks a turn at the
     // DS's 67MHz, measured at 1 on a DSi at 133MHz, against 4 counted), so code with few loads and stores runs slower here
     // than on a DS; Metal Slug 7's busy scenes then fell to 12-18 updates a second where they hold close to 30 counted
-    // like DSi software. Doing that for every game costs others frame rate and moves their timing, so it's per title
-    core->memory.fullSpeedArm9 = ((romCode & 0xFFFFFF) == 0x374D59); // YM7, any region
+    // like DSi software, and Bowser's Inside Story's Giant Battles fell to 30 while Bowser breathes fire, where the ARM9
+    // has over 40% to spare counted that way. Doing that for every game costs others frame rate and moves their timing,
+    // so it's per title
+    uint32_t code3 = romCode & 0xFFFFFF;
+    core->memory.fullSpeedArm9 = (code3 == 0x374D59 || code3 == 0x4A4C43); // YM7 and CLJ, any region
     core->memory.updateDsiTiming();
 
     // The same goes for DSi software at 133MHz, whose ARM9 still counts cached code at half its speed; Hero of Sparta's
