@@ -1245,25 +1245,25 @@ void CartridgeNds::wordReady(bool cpu) {
     core->ndma[cpu].trigger(0x4);
 }
 
-void CartridgeNds::scheduleWord(bool cpu) {
+void CartridgeNds::scheduleWord(bool cpu, uint32_t delay) {
     // Games read a lot of words while loading, and a scheduled task for each makes the CPU stop running compiled code
     // So if nothing needs to happen when an ARM9 word is ready, just note when that is for reads to check
     // The ARM7 can run behind the global cycles, so its words are always scheduled
     if (cpu == 0 && !core->dma[0].cartArmed() && !core->ndma[0].cartArmed()) {
         wordWaiting = true;
-        wordTime = core->globalCycles + wordCycles[0];
+        wordTime = core->globalCycles + wordCycles[0] + delay;
         return;
     }
 
     // The DSi's launcher reads cards with ARM7 DMA, and a task for each word keeps the ARM9 from running compiled code
     // So with fast timing, a DMA takes several words at once, and the next task comes later to make up for it
-    if (cpu == 1 && burstLeft && Settings::fastTiming && core->dma[1].cartArmed()) {
+    if (cpu == 1 && burstLeft && !delay && Settings::fastTiming && core->dma[1].cartArmed()) {
         burstLeft--;
         burstDone++;
         romCtrl[1] |= BIT(23);
         return;
     }
-    core->schedule(SchedTask(CART9_WORD_READY + cpu), wordCycles[cpu] * (cpu ? burstDone + 1 : 1));
+    core->schedule(SchedTask(CART9_WORD_READY + cpu), wordCycles[cpu] * (cpu ? burstDone + 1 : 1) + delay);
 }
 
 void CartridgeNds::checkWord() {
@@ -1781,9 +1781,19 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value) {
             core->interpreter[cpu].sendInterrupt(19);
     }
     else {
-        // Schedule the first word to be ready
+        // Schedule the first word to be ready; a real card first takes the 8 command bytes and the leading gaps set in
+        // ROMCTRL, which aren't counted for writes (GBATEK; melonDS counts them the same way). Without them, Bowser's
+        // Inside Story's 0x200-byte reads took a quarter of their real time, which hung its Giant Battle intro once its
+        // ARM9 ran at a real DS's speed. With the ARM9 counted at half speed it never did, and the gaps make loading
+        // 1-3 seconds longer, so they're only counted while the ARM9 runs fast
         if (cpu == 1) burstLeft = burstDone = 0;
-        scheduleWord(cpu);
+        uint32_t clocks = 0;
+        if (core->memory.fastArm9()) {
+            clocks = 8;
+            if (!(romCtrl[cpu] & BIT(30)))
+                clocks += (romCtrl[cpu] & 0x1FFF) + ((romCtrl[cpu] >> 16) & 0x3F);
+        }
+        scheduleWord(cpu, clocks * wordCycles[cpu] / 4);
         readCount[cpu] = 0;
     }
 }

@@ -219,7 +219,7 @@ private:
     // Words of the current burst for an ARM7 DMA; they only last until its transfer ends, so they aren't saved in states
     static const uint8_t BURST_WORDS = 16;
     uint8_t burstLeft = 0, burstDone = 0;
-    void scheduleWord(bool cpu);
+    void scheduleWord(bool cpu, uint32_t delay = 0);
     void checkWord();
     void growFlashSave(uint32_t address);
     uint8_t readSaveStatus();
