@@ -871,6 +871,10 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     float toonMode[] = { (disp3DCnt & BIT(1)) ? 1.0f : 0.0f, (disp3DCnt & BIT(1)) ? 0.0f : 1.0f, 0, 0 };
 
     bool bitmap = disp3DCnt & BIT(14), clearChanged = false;
+
+    // Translucent pixels over untouched clear pixels are written unblended when the clear alpha is 0; with the rear-plane
+    // bitmap, the clear pixels' depths differ, so that's left out
+    bool clearUnblended = !((clear >> 16) & 0x1F) && !bitmap;
     if (bitmap) {
         // Convert the rear-plane bitmap from texture slots 2 and 3: colors are opaque or transparent by bit 15, and
         // depths are expanded like the clear depth, with the fog flag in bit 15
@@ -1244,6 +1248,36 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetFetchShader(&trans.fetchShader);
             GX2SetVertexShader(trans.vertexShader);
             GX2SetPixelShader(trans.pixelShader);
+        }
+        if (draw.translucent && !equalMarks && clearUnblended) {
+            // A translucent pixel over one with alpha 0 isn't blended on the DS, so its color is written as it is, which
+            // blending with the clear color here would darken; Bowser's Inside Story's sky turned grey. The untouched
+            // pixels are the ones still at the clear depth without a translucent pixel on them, so the polygon is first
+            // drawn at the clear depth, testing it to be equal, to set the stencil's top bit there; the polygon is then
+            // drawn unblended where it's set, clearing it, and as usual everywhere else, where the ID it wrote stops it
+            if (masksEnd) marksLost = true;
+            GX2SetViewport(0, 0, width, height, depthClear, depthClear);
+            GX2SetDepthStencilControl(TRUE, FALSE, GX2_COMPARE_FUNC_EQUAL, TRUE, FALSE, GX2_COMPARE_FUNC_EQUAL,
+                GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP,
+                GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP,
+                GX2_STENCIL_FUNCTION_KEEP);
+            GX2SetStencilMask(0x40, 0x80, 0x80, 0x40, 0x80, 0x80); // No translucent flag; set the top bit
+            GX2SetTargetChannelMasks(NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
+                NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
+            drawVertices(primitive, draw.count, draw.first);
+            GX2SetViewport(0, 0, width, height, 0, 1);
+
+            // The reference has no top bit, so it passes where the bit differs from it and writes it cleared
+            GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+            GX2SetDepthStencilControl(TRUE, draw.depthWrite, func, TRUE, FALSE, GX2_COMPARE_FUNC_NOT_EQUAL,
+                GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP,
+                GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP,
+                GX2_STENCIL_FUNCTION_KEEP);
+            GX2SetStencilMask(0x80, 0xFF, draw.stencil, 0x80, 0xFF, draw.stencil);
+            GX2SetTargetChannelMasks(colorMask, !attribs ? NO_CHANNELS : draw.depthWrite ? GX2_CHANNEL_MASK_G :
+                NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
+            drawVertices(primitive, draw.count, draw.first);
+            GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x01, FALSE, TRUE);
         }
         GX2SetDepthStencilControl(TRUE, draw.depthWrite, func, TRUE, FALSE, stencilFunc, GX2_STENCIL_FUNCTION_REPLACE,
             GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS,
