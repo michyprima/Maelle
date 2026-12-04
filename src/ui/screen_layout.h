@@ -25,6 +25,7 @@ public:
     static int screenPosition;
     static int screenRotation;
     static int rotateDisplays; // Both, TV Only, GamePad Only
+    static int rotateCamera; // Off, Crop, Black Bars
     static int screenArrangement;
     static int screenSizing; // Even, Enlarge Top, Enlarge Bottom, Lean Top, Lean Bottom
     static int screenGap;

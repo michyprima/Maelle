@@ -2397,6 +2397,7 @@ void ConsoleUI::settingsMenu() {
     const std::vector<std::string> position = { "Center", "Top", "Bottom", "Left", "Right" };
     const std::vector<std::string> rotation = { "None", "Clockwise", "Counter-Clockwise" };
     const std::vector<std::string> rotateOn = { "Both", "TV Only", "GamePad Only" };
+    const std::vector<std::string> rotateCamera = { "Off", "Crop", "Black Bars" };
     const std::vector<std::string> arrangement = { "Automatic", "Vertical", "Horizontal", "Single Screen",
         "TV + GamePad (Horizontal)", "TV + GamePad (Vertical)" };
     const std::vector<std::string> sizing = { "Even", "Enlarge Top", "Enlarge Bottom", "Lean Top", "Lean Bottom" };
@@ -2503,6 +2504,7 @@ void ConsoleUI::settingsMenu() {
             add("Screen Position", ScreenLayout::screenPosition, position);
             add("Screen Rotation", ScreenLayout::screenRotation, rotation);
             add("Rotate On", ScreenLayout::rotateDisplays, rotateOn);
+            add("Rotate Camera", ScreenLayout::rotateCamera, rotateCamera);
             add("Screen Arrangement", ScreenLayout::screenArrangement, arrangement);
             add("Screen Sizing", ScreenLayout::screenSizing, sizing);
             add("Screen Gap", ScreenLayout::screenGap, gap);

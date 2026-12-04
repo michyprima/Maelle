@@ -27,6 +27,7 @@
 int ScreenLayout::screenPosition = 0;
 int ScreenLayout::screenRotation = 0;
 int ScreenLayout::rotateDisplays = 0;
+int ScreenLayout::rotateCamera = 0;
 int ScreenLayout::screenArrangement = 0;
 int ScreenLayout::screenSizing = 0;
 int ScreenLayout::screenGap = 0;
@@ -41,6 +42,7 @@ void ScreenLayout::addSettings() {
         Setting("screenPosition", &screenPosition, false, true),
         Setting("screenRotation", &screenRotation, false, true),
         Setting("rotateDisplays", &rotateDisplays, false, true),
+        Setting("rotateCamera", &rotateCamera, false, true),
         Setting("screenArrangement", &screenArrangement, false, true),
         Setting("screenSizing", &screenSizing, false, true),
         Setting("screenGap", &screenGap, false, true),

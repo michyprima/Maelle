@@ -1648,6 +1648,11 @@ void closeCamera() {
 }
 
 void updateCamera() {
+    // Turn the pictures with the screens if asked, whichever display shows them turned, since the player looks at the
+    // game that way either way
+    DsiCamera::turn.store(ScreenLayout::screenRotation);
+    DsiCamera::turnFit.store(ScreenLayout::rotateCamera);
+
     // Follow whether the DSi wants pictures, opening the camera when it does and trying again every second on failure
     bool wanted = DsiCamera::streaming.load();
     if (!wanted) {

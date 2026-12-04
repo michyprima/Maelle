@@ -33,6 +33,10 @@ public:
     static std::atomic<bool> streaming; // Whether a sensor is sending pictures, for the frontend to start its camera
     static void sendFrame(const uint32_t *frame); // A 640x480 YUV422 picture, two pixels a word, from any thread
 
+    // Set by frontends while the screens are drawn turned, so the pictures turn like a DSi held that way would see them:
+    // the screens' rotation (none, clockwise, counter-clockwise) and how a turned picture fits (off, crop, black bars)
+    static std::atomic<int> turn, turnFit;
+
     DsiCamera(Core *core): core(core) {}
     void saveState(FILE *file);
     void loadState(FILE *file, uint32_t version);
@@ -104,6 +108,7 @@ private:
     uint32_t frame[WIDTH * HEIGHT / 2] = {};
 
     void updateStreaming();
+    void takeInput();
     void swapBuffers();
     int sensorLine(uint32_t *out, int &lines);
 };

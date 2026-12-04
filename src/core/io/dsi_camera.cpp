@@ -29,6 +29,7 @@ static const uint32_t LINE_CYCLES = 3173;
 static const uint32_t TRANSFER_START = FRAME_CYCLES - LINE_CYCLES * DsiCamera::HEIGHT;
 
 std::atomic<bool> DsiCamera::streaming{false};
+std::atomic<int> DsiCamera::turn{0}, DsiCamera::turnFit{0};
 
 // The latest picture from the frontend, and whether one ever came; until then, the cameras see color bars
 static std::mutex inputMutex;
@@ -97,10 +98,8 @@ void DsiCamera::loadState(FILE *file, uint32_t) {
     fread(&sensorY, sizeof(sensorY), 1, file);
     fread(&frameY, sizeof(frameY), 1, file);
     fread(&barLine, sizeof(barLine), 1, file);
-    if (sending >= 0) {
-        std::lock_guard<std::mutex> guard(inputMutex);
-        if (inputReceived) memcpy(frame, inputFrame, sizeof(frame));
-    }
+    if (sending >= 0)
+        takeInput();
     updateStreaming();
 }
 
@@ -115,6 +114,54 @@ void DsiCamera::start() {
 void DsiCamera::updateStreaming() {
     // Let the frontend know whether pictures are wanted
     streaming.store(sensors[0].active() || sensors[1].active());
+}
+
+void DsiCamera::takeInput() {
+    // Copy the latest picture into the frame, turned when the screens are; a DSi held turned sees the world turned the
+    // other way, which for the inner camera, whose pictures are seen from the front, comes out as the same way
+    int dir = turnFit.load() ? turn.load() : 0;
+    std::lock_guard<std::mutex> guard(inputMutex);
+    if (!inputReceived) return;
+    if (dir != 1 && dir != 2) {
+        memcpy(frame, inputFrame, sizeof(frame));
+        return;
+    }
+    bool clockwise = ((dir == 1) == (sending == 1));
+    bool bars = (turnFit.load() == 2);
+
+    // The turned picture is 480x640; crop its middle 480x360 to fill the frame, or fit all of it in 360x480 between bars
+    const int barWidth = (WIDTH - HEIGHT * HEIGHT / WIDTH) / 2; // 140
+    for (int y = 0; y < HEIGHT; y++) {
+        for (int x = 0; x < WIDTH; x += 2) {
+            uint8_t px[4]; // Y0, U, Y1, V
+            for (int i = 0; i < 2; i++) {
+                // Find the turned picture's point for this pixel, then the input pixel it comes from
+                int ox = x + i, rx, ry;
+                if (bars) {
+                    if (ox < barWidth || ox >= WIDTH - barWidth) {
+                        px[i * 2] = 0x10;
+                        px[i * 2 + 1] = 0x80;
+                        continue;
+                    }
+                    rx = (ox - barWidth) * HEIGHT / (WIDTH - barWidth * 2);
+                    ry = y * WIDTH / HEIGHT;
+                }
+                else {
+                    rx = ox * HEIGHT / WIDTH;
+                    ry = barWidth + y * HEIGHT / WIDTH;
+                }
+                int sx = clockwise ? ry : (WIDTH - 1 - ry);
+                int sy = clockwise ? (HEIGHT - 1 - rx) : rx;
+
+                // Words hold Y0, U, Y1 and V from the low byte up; take the input pixel's Y, and the U or V this
+                // pixel's place in its own word needs
+                uint32_t word = inputFrame[(sy * WIDTH + sx) / 2];
+                px[i * 2] = word >> ((sx & 1) * 16);
+                px[i * 2 + 1] = word >> (i * 16 + 8);
+            }
+            frame[(y * WIDTH + x) / 2] = px[0] | (px[1] << 8) | (px[2] << 16) | (uint32_t(px[3]) << 24);
+        }
+    }
 }
 
 void DsiCamera::frameStart() {
@@ -136,9 +183,12 @@ void DsiCamera::frameStart() {
     bool received;
     {
         std::lock_guard<std::mutex> guard(inputMutex);
-        if ((received = inputReceived)) memcpy(frame, inputFrame, sizeof(frame));
+        received = inputReceived;
     }
-    if (!received) {
+    if (received) {
+        takeInput();
+    }
+    else {
         // White, yellow, cyan, green, magenta, red, blue and black, as BT.601 YUV
         static const uint32_t bars[8] = { 0x80EB80EB, 0x92D210D2, 0x10AAA6AA, 0x22913691, 0xDE6ACA6A, 0xF0515A51,
             0x6E29F029, 0x80108010 };
