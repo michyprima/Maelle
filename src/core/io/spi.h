@@ -61,6 +61,7 @@ public:
     void sendMicData(const int16_t *samples, size_t count, size_t rate);
     void setMicBlow(bool blow) { micBlow.store(blow); }
     int16_t readMic(uint32_t cycles);
+    static int16_t blowSample(uint32_t cycles);
     void setMicPga(uint8_t value);
     void resetCycles();
     void changeHeadset();
@@ -94,7 +95,6 @@ private:
     uint32_t micRate = 0;
     uint32_t micCycles = 0; // When the sample at micRead started
     uint32_t micStep = 0; // Cycles per sample
-    uint32_t micNoise = 1; // Noise generator state for blowing
     std::atomic<bool> micBlow{false};
     uint16_t micSample = 0;
     std::mutex mutex;

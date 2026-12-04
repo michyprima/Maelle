@@ -497,14 +497,27 @@ void Spi::sendMicData(const int16_t *samples, size_t count, size_t rate) {
     mutex.unlock();
 }
 
+int16_t Spi::blowSample(uint32_t cycles) {
+    // Blowing into a microphone makes a loud rumble, mostly below a few hundred Hz, that drives it past its limits;
+    // white noise doesn't pass for it, since games like Bowser's Inside Story filter out higher pitches before checking
+    // the level (it took a sine below 1kHz at half the full range or more), so pick random levels 400 times a second,
+    // go between them in straight lines, and clip them half again louder. Levels come from the time, so they don't
+    // depend on how often software reads the microphone
+    const uint32_t period = (60 * 263 * 355 * 6) / 400;
+    auto level = [](uint32_t n) {
+        n = (n ^ (n >> 16)) * 0x85EBCA6B;
+        n = (n ^ (n >> 13)) * 0xC2B2AE35;
+        return int32_t((n ^ (n >> 16)) & 0xFFFF) - 0x8000;
+    };
+    uint32_t node = cycles / period;
+    int32_t from = level(node), to = level(node + 1);
+    int32_t value = from + int32_t(int64_t(to - from) * (cycles % period) / period);
+    return std::max(-0x8000, std::min(0x7FFF, value * 3 / 2));
+}
+
 int16_t Spi::readMic(uint32_t cycles) {
-    // Make noise while blowing is held
-    if (micBlow.load()) {
-        micNoise ^= micNoise << 13;
-        micNoise ^= micNoise >> 17;
-        micNoise ^= micNoise << 5;
-        return micNoise;
-    }
+    // Make the sound of blowing while it's held
+    if (micBlow.load()) return blowSample(cycles);
 
     // Get the microphone sample for a time, which can be a little in the past
     int16_t value = 0;
