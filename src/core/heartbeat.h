@@ -131,6 +131,7 @@ enum HeartbeatSlot {
     HB_UI_GPU_REST_US, // Everything else drawn, like text
     HB_UI_GPU_COPY_TV_US, // Copying the TV's frame to its scan buffer
     HB_UI_GPU_COPY_DRC_US, // Copying the gamepad's frame to its scan buffer, and swapping both
+    HB_3D_SWAPS, // 3D buffer swaps the game asked for, which is how often it updates its picture
     HB_COUNT
 };
 

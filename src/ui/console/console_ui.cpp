@@ -820,6 +820,22 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         if (showFpsCounter) {
             // While a ROM is streamed into RAM, also show how much of it is loaded
             std::string text = std::to_string(core->fps) + " FPS";
+#ifdef HEARTBEAT
+            // Heartbeat builds also show how often the game swapped its 3D frame in the last second, which is how fast
+            // it really runs: a game that can't keep up shows 60 FPS but fewer updates
+            {
+                static uint32_t lastSwaps = Heartbeat::values[HB_3D_SWAPS], updates = 0;
+                static OSTime lastTime = OSGetSystemTime();
+                OSTime now = OSGetSystemTime();
+                if (OSTicksToMilliseconds(now - lastTime) >= 1000) {
+                    uint32_t swaps = Heartbeat::values[HB_3D_SWAPS];
+                    updates = uint32_t((swaps - lastSwaps) * 1000ull / OSTicksToMilliseconds(now - lastTime));
+                    lastSwaps = swaps;
+                    lastTime = now;
+                }
+                text += "  " + std::to_string(updates) + " UPD";
+            }
+#endif
             int percent = Cartridge::loadPercent.load();
             if (Settings::romInRam == 2 && percent >= 0 && percent < 100)
                 text += "  ROM " + std::to_string(percent) + "%";

@@ -22,6 +22,7 @@
 #include <cstring>
 #include "../core.h"
 #include "../emu_profile.h"
+#include "../heartbeat.h"
 
 Matrix Matrix::operator*(Matrix &mtx) {
     // Multiply 2 matrices
@@ -818,6 +819,7 @@ void Gpu3D::swapBuffers() {
 
     // Swap the polygon buffers
     SWAP(polygonsOut, polygonsIn);
+    HB_INC(HB_3D_SWAPS);
     polygonCountOut = polygonCountIn;
     polygonCountIn = 0;
 

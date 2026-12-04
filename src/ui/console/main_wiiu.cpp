@@ -2049,8 +2049,9 @@ int logHeartbeat(int, void *) {
             v[HB_UI_SKIPPED] - last[HB_UI_SKIPPED], v[HB_UI_REPEATS] - last[HB_UI_REPEATS],
             per(HB_UI_GETFRAME_US, uiFrames), per(HB_UI_CONVERT_US, uiFrames), per(HB_UI_TEXTURE_US, uiFrames), per(HB_UI_DRAW_US, uiFrames),
             per(HB_UI_END_US, uiFrames));
-        fprintf(file, "   fps %.1f | gpu frames %u: build %u (textures %u) lock %u draw %u convert %u us | "
-            "emu waits gpu %u 2D %u | 2D waits 3D %u us | hi-res copy %u us\n", frames / seconds, gpuFrames, per(HB_GPU_BUILD_US, gpuFrames),
+        fprintf(file, "   fps %.1f, game updates %.1f | gpu frames %u: build %u (textures %u) lock %u draw %u convert %u us | "
+            "emu waits gpu %u 2D %u | 2D waits 3D %u us | hi-res copy %u us\n", frames / seconds,
+            (v[HB_3D_SWAPS] - last[HB_3D_SWAPS]) / seconds, gpuFrames, per(HB_GPU_BUILD_US, gpuFrames),
             perTicks(HB_GPU_TEXTURE_US, gpuFrames), per(HB_GPU_LOCK_US, gpuFrames), per(HB_GPU_DRAW_US, gpuFrames),
             per(HB_GPU_CONVERT_US, gpuFrames), per(HB_EMU_3D_WAIT_US, frames), per(HB_2D_JOIN_US, frames),
             per(HB_3D_WAIT_US, frames), per(HB_EMU_HIRES_US, frames));
