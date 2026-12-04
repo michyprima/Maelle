@@ -80,6 +80,8 @@ private:
     static std::u16string nickname; // Empty keeps the firmware's own
     uint8_t *firmware = nullptr;
     size_t firmSize = 0;
+    uint8_t stateCalib[12] = {}; // Touch calibration the game read at boot, from a save state made with other firmware
+    bool useStateCalib = false;
     uint8_t firmStatus = 0; // The flash status register, with the write enable latch
     bool apWritten = false; // Whether the access point settings were written since the chip was selected
     uint8_t wfcCopy[0x300] = {}; // Access point settings waiting to be saved, copied under the mutex

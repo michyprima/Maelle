@@ -76,6 +76,20 @@ void Spi::loadState(FILE *file, uint32_t) {
     fread(&tscPressed, sizeof(tscPressed), 1, file);
     fread(&tscChangedX, sizeof(tscChangedX), 1, file);
     fread(&tscChangedY, sizeof(tscChangedY), 1, file);
+
+    // Games convert touches with the calibration copied to RAM at boot, which a state carries from the system it was
+    // made on; if that system had other firmware, like the generated one, touches converted with this firmware's
+    // calibration land in the wrong place, so keep using the game's copy while it looks valid. Main RAM is loaded first
+    useStateCalib = false;
+    if (firmware && !core->gbaMode) {
+        for (int i = 0; i < 12; i++)
+            stateCalib[i] = core->memory.read<uint8_t>(0, 0x2FFFCD8 + i);
+        uint16_t adcX1 = U8TO16(stateCalib, 0), adcY1 = U8TO16(stateCalib, 2);
+        uint16_t adcX2 = U8TO16(stateCalib, 6), adcY2 = U8TO16(stateCalib, 8);
+        uint8_t scrX1 = stateCalib[4], scrY1 = stateCalib[5], scrX2 = stateCalib[10], scrY2 = stateCalib[11];
+        useStateCalib = memcmp(stateCalib, &firmware[firmSize - 0xA8], 12) && scrX2 > scrX1 && scrY2 > scrY1 &&
+            scrY2 <= 191 && adcX2 > adcX1 && adcY2 > adcY1 && adcX2 <= 0xFFF && adcY2 <= 0xFFF;
+    }
 }
 
 uint16_t Spi::crc16(uint32_t value, uint8_t *data, size_t size) {
@@ -108,6 +122,7 @@ bool Spi::loadFirmware() {
     // Ensure firmware memory isn't already allocated
     if (firmware)
         delete[] firmware;
+    useStateCalib = false;
 
     // Start the DSi's touchscreen controller in its own mode, with its page 3 registers as melonDS has them
     tscDsiMode = core->dsiMode;
@@ -324,6 +339,8 @@ void Spi::addAccessPoint() {
 }
 
 void Spi::directBoot() {
+    useStateCalib = false;
+
     // Load the user settings into memory
     for (uint32_t i = 0; i < 0x70; i++)
         core->memory.write<uint8_t>(0, 0x2FFFC80 + i, firmware[firmSize - 0x100 + i]);
@@ -333,15 +350,16 @@ void Spi::setTouch(int x, int y) {
     if (!firmware)
         return;
 
-    // Read calibration points from the firmware
-    uint16_t adcX1 = U8TO16(firmware, firmSize - 0xA8);
-    uint16_t adcY1 = U8TO16(firmware, firmSize - 0xA6);
-    uint8_t scrX1 = firmware[firmSize - 0xA4];
-    uint8_t scrY1 = firmware[firmSize - 0xA3];
-    uint16_t adcX2 = U8TO16(firmware, firmSize - 0xA2);
-    uint16_t adcY2 = U8TO16(firmware, firmSize - 0xA0);
-    uint8_t scrX2 = firmware[firmSize - 0x9E];
-    uint8_t scrY2 = firmware[firmSize - 0x9D];
+    // Read calibration points from the firmware, or from the game's copy if a state brought a different one
+    const uint8_t *calib = useStateCalib ? stateCalib : &firmware[firmSize - 0xA8];
+    uint16_t adcX1 = U8TO16(calib, 0x0);
+    uint16_t adcY1 = U8TO16(calib, 0x2);
+    uint8_t scrX1 = calib[0x4];
+    uint8_t scrY1 = calib[0x5];
+    uint16_t adcX2 = U8TO16(calib, 0x6);
+    uint16_t adcY2 = U8TO16(calib, 0x8);
+    uint8_t scrX2 = calib[0xA];
+    uint8_t scrY2 = calib[0xB];
 
     // Ensure the coordinates are within bounds
     // A one pixel border around the screen is ignored to avoid potential underflow/overflow
