@@ -620,12 +620,13 @@ const char *stateLayout(const char *type) {
 int main(int argc, char **argv) {
     if (argc < 5) {
         printf("Usage: game <system files folder> <NDS or GBA ROM, or - for none> <interp|portable|native|clear|set> <frames> [fast] [dsi] [firmware] [press=N] "
-            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz] [state=save:load] [statefile=path] [headphones=N] [lid=close:open] [results=path] [ram=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
+            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [state=save:load] [statefile=path] [headphones=N] [lid=close:open] [results=path] [ram=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
         return 2;
     }
     std::string files = argv[1], mode = argv[3];
     int frames = atoi(argv[4]), shots = 0, headphones = -1, lidClose = -1, lidOpen = -1, press = 0, startKey = 0, touch = 0, traceFrom = -1;
-    int stateSave = -1, stateLoad = -1, micTone = 0;
+    int stateSave = -1, stateLoad = -1, micTone = 0, micAmp = 8000, micFrom = 0, blowFrom = -1, blowTo = -1, frameskip = 0;
+    std::string micFile;
     bool fast = false, dsi = false, firmware = false, window = false, wifi = false, realtime = false, input = false;
     bool threads = false, worker3D = false, stress = false, audio = false, highRes = false;
     bool ring = false;
@@ -661,7 +662,14 @@ int main(int argc, char **argv) {
         else if (arg.rfind("lid=", 0) == 0) sscanf(arg.c_str() + 4, "%d:%d", &lidClose, &lidOpen); // Close and open the lid
         else if (arg.rfind("sd=", 0) == 0) sdImage = arg.substr(3); // An SD card image for DSi mode, none by default
         else if (arg == "dsplle") DsiDsp::lowLevel = true; // Run Nintendo's DSP programs in Teakra too
-        else if (arg.rfind("mictone=", 0) == 0) micTone = atoi(arg.c_str() + 8); // A sine in the microphone, at 32 kHz
+        else if (arg.rfind("mictone=", 0) == 0) // A sine in the microphone at 32 kHz, as Hz or Hz:amplitude
+            sscanf(arg.c_str() + 8, "%d:%d", &micTone, &micAmp);
+        else if (arg.rfind("micfile=", 0) == 0) { // 16-bit big-endian 32 kHz samples in the microphone from a frame on
+            micFile = arg.substr(8, arg.rfind(':') - 8);
+            micFrom = atoi(arg.c_str() + arg.rfind(':') + 1);
+        }
+        else if (arg.rfind("frameskip=", 0) == 0) frameskip = atoi(arg.c_str() + 10); // Skip N of every N + 1 frames
+        else if (arg.rfind("blow=", 0) == 0) sscanf(arg.c_str() + 5, "%d:%d", &blowFrom, &blowTo); // Hold the blow hotkey
         else if (arg.rfind("state=", 0) == 0) { // Save a state before one frame and load it before another
             stateSave = atoi(arg.c_str() + 6);
             stateLoad = atoi(arg.c_str() + arg.find(':') + 1);
@@ -736,6 +744,7 @@ int main(int argc, char **argv) {
     Settings::sdImagePath = sdImage.empty() ? "sd.img" : sdImage;
     Settings::jit = mode != "interp";
     Settings::fastTiming = fast;
+    Settings::frameskip = frameskip;
     Settings::dsiMode = dsi;
     Settings::directBoot = !firmware;
     Settings::savesFolder = 1;
@@ -916,13 +925,29 @@ int main(int argc, char **argv) {
         }
         if (i == headphones) DsiGpio::headphonesIn.store(true);
         if (i == lidClose || i == lidOpen) core->input.setLid(i == lidClose);
+        if (i == blowFrom || i == blowTo) core->spi.setMicBlow(i == blowFrom);
+        if (!micFile.empty() && i >= micFrom) {
+            // A frame of the recording, the way the console sends the GamePad's microphone
+            static std::vector<int16_t> recording;
+            static size_t at = 0;
+            if (recording.empty()) {
+                FILE *file = fopen(micFile.c_str(), "rb");
+                uint8_t bytes[2];
+                while (file && fread(bytes, 1, 2, file) == 2) recording.push_back(int16_t((bytes[0] << 8) | bytes[1]));
+                if (file) fclose(file);
+            }
+            int16_t samples[534];
+            uint32_t count = (i + 1) * 32000 / 60 - i * 32000 / 60;
+            for (uint32_t j = 0; j < count; j++) samples[j] = (at < recording.size()) ? recording[at++] : 0;
+            core->spi.sendMicData(samples, count, 32000);
+        }
         if (micTone) {
             // A frame of the tone, the way the console sends the GamePad's microphone
             static uint32_t phase = 0;
             int16_t tone[534];
             uint32_t count = (i + 1) * 32000 / 60 - i * 32000 / 60;
             for (uint32_t j = 0; j < count; j++, phase++)
-                tone[j] = int16_t(8000 * sin(2 * M_PI * micTone * phase / 32000));
+                tone[j] = int16_t(micAmp * sin(2 * M_PI * micTone * phase / 32000));
             core->spi.sendMicData(tone, count, 32000);
         }
         for (auto &tap: taps) {
