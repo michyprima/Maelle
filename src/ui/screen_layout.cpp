@@ -26,6 +26,7 @@
 
 int ScreenLayout::screenPosition = 0;
 int ScreenLayout::screenRotation = 0;
+int ScreenLayout::rotateDisplays = 0;
 int ScreenLayout::screenArrangement = 0;
 int ScreenLayout::screenSizing = 0;
 int ScreenLayout::screenGap = 0;
@@ -39,6 +40,7 @@ void ScreenLayout::addSettings() {
     std::vector<Setting> layoutSettings = {
         Setting("screenPosition", &screenPosition, false, true),
         Setting("screenRotation", &screenRotation, false, true),
+        Setting("rotateDisplays", &rotateDisplays, false, true),
         Setting("screenArrangement", &screenArrangement, false, true),
         Setting("screenSizing", &screenSizing, false, true),
         Setting("screenGap", &screenGap, false, true),
@@ -112,8 +114,9 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
         case 3: width = (gba ? 320 : 384); break; // 18:9
     }
 
-    // Swap the screen dimensions if rotated
-    if (screenRotation)
+    // Rotate this display's screens unless only the other display is rotated, and swap their dimensions if they are
+    rotation = (rotateDisplays == (gamepad ? 1 : 2)) ? 0 : screenRotation;
+    if (rotation)
         SWAP(width, height);
 
     if (arrangement() == 3 || gba || splitScreens) { // Single screen
@@ -155,7 +158,7 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
     else { // Dual screens
         // Determine the screen arrangement based on the current settings
         // In automatic mode, the arrangement is horizontal if rotated and vertical otherwise
-        bool vertical = (arrangement() == 1 || (arrangement() == 0 && screenRotation == 0));
+        bool vertical = (arrangement() == 1 || (arrangement() == 0 && rotation == 0));
 
         // Determine the screen gap based on the current setting
         int gap = (screenGap ? (12 * (1 << screenGap)) : 0);
@@ -287,7 +290,7 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
             }
 
             // Swap the screens if rotated clockwise to keep the top above the bottom
-            if (screenRotation == 1) { // Clockwise
+            if (rotation == 1) { // Clockwise
                 botY = (winHeight - botHeight - topHeight) / 2;
                 topY = botY + botHeight;
 
@@ -354,7 +357,7 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
             }
 
             // Swap the screens if rotated clockwise to keep the top above the bottom
-            if (screenRotation == 1) { // Clockwise
+            if (rotation == 1) { // Clockwise
                 botX = (winWidth - botWidth - topWidth) / 2;
                 topX = botX + botWidth;
 
@@ -400,7 +403,7 @@ void ScreenLayout::update(int winWidth, int winHeight, bool gbaMode, bool splitS
 
 int ScreenLayout::getTouchX(int x, int y) {
     // Map window coordinates to an X-coordinate on the touch screen
-    switch (screenRotation) {
+    switch (rotation) {
         case 0: return (x - botX) * 256 / botWidth; // None
         case 1: return (y - botY) * 256 / botHeight; // Clockwise
         default: return 255 - (y - botY) * 256 / botHeight; // Counter-clockwise
@@ -409,7 +412,7 @@ int ScreenLayout::getTouchX(int x, int y) {
 
 int ScreenLayout::getTouchY(int x, int y) {
     // Map window coordinates to a Y-coordinate on the touch screen
-    switch (screenRotation) {
+    switch (rotation) {
         case 0: return (y - botY) * 192 / botHeight; // None
         case 1: return 191 - (x - botX) * 192 / botWidth; // Clockwise
         default: return (x - botX) * 192 / botWidth; // Counter-clockwise

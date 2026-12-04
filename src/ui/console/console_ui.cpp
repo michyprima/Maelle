@@ -765,7 +765,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             // Draw the GBA screen, or the one built from it, with the last one for ghosting
             drawLastScreen = composeGba ? (ghost ? composedLast[0] : nullptr) : lastGbaTexture;
             drawTexture(composeGba ? composed[0] : gbaTexture, 0, 0, 240 << shift, 160 << shift, layout.topX,
-                layout.topY, layout.topWidth, layout.topHeight, Settings::screenFilter, ScreenLayout::screenRotation);
+                layout.topY, layout.topWidth, layout.topHeight, Settings::screenFilter, layout.rotation);
             drawLastScreen = nullptr;
         }
         else { // DS mode
@@ -776,12 +776,12 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             if (showTop) {
                 drawLastScreen = screensComposed ? (ghost ? composedLast[0] : nullptr) : lastTopTexture;
                 drawTexture(screensComposed ? composed[0] : topTexture, 0, 0, width, height, layout.topX, layout.topY,
-                    layout.topWidth, layout.topHeight, Settings::screenFilter, ScreenLayout::screenRotation, color);
+                    layout.topWidth, layout.topHeight, Settings::screenFilter, layout.rotation, color);
             }
             if (showBot) {
                 drawLastScreen = screensComposed ? (ghost ? composedLast[1] : nullptr) : lastBotTexture;
                 drawTexture(screensComposed ? composed[1] : botTexture, 0, 0, width, height, layout.botX, layout.botY,
-                    layout.botWidth, layout.botHeight, Settings::screenFilter, ScreenLayout::screenRotation, color);
+                    layout.botWidth, layout.botHeight, Settings::screenFilter, layout.rotation, color);
             }
             drawLastScreen = nullptr;
         }
@@ -1258,7 +1258,8 @@ void ConsoleUI::updateSlot2(uint32_t &pressed, uint32_t &held) {
 
 bool ConsoleUI::updatePointer(uint32_t held, ScreenLayout *gamepad) {
     // Move the pointer with the right stick past a dead zone, faster the further it's pushed
-    // The stick moves it the way it looks on the display, so it's turned with the screens
+    // The stick moves it the way it looks on the display, so it's turned with the screens; with only one display
+    // rotated, it follows the TV when that shows the touch screen, and the GamePad otherwise
     auto now = std::chrono::steady_clock::now();
     float x, y;
     getInputStick(x, y);
@@ -1267,7 +1268,8 @@ bool ConsoleUI::updatePointer(uint32_t held, ScreenLayout *gamepad) {
         float push = (std::min(length, 1.0f) - 0.15f) / 0.85f;
         float speed = 4.5f * push * push / length;
         float dx = x * speed, dy = -y * speed;
-        switch (ScreenLayout::screenRotation) {
+        bool tvTouch = !gamepad || ScreenLayout::arrangement() != 3 || ScreenLayout::bottomFavoured();
+        switch (tvTouch ? layout.rotation : gamepad->rotation) {
             case 0: pointerX += dx; pointerY += dy; break; // None
             case 1: pointerX += dy; pointerY -= dx; break; // Clockwise
             default: pointerX -= dy; pointerY += dx; break; // Counter-clockwise
@@ -1292,7 +1294,7 @@ bool ConsoleUI::updatePointer(uint32_t held, ScreenLayout *gamepad) {
         if (ScreenLayout::arrangement() == 3 && ScreenLayout::bottomFavoured() == (i == 1)) continue;
         ScreenLayout &l = *layouts[i];
         float px, py;
-        switch (ScreenLayout::screenRotation) {
+        switch (l.rotation) {
             case 0: // None
                 px = l.botX + (pointerX + 0.5f) * l.botWidth / 256;
                 py = l.botY + (pointerY + 0.5f) * l.botHeight / 192;
@@ -2394,6 +2396,7 @@ void ConsoleUI::settingsMenu() {
     const std::vector<std::string> threads = { "Disabled", "1 Thread", "2 Threads" };
     const std::vector<std::string> position = { "Center", "Top", "Bottom", "Left", "Right" };
     const std::vector<std::string> rotation = { "None", "Clockwise", "Counter-Clockwise" };
+    const std::vector<std::string> rotateOn = { "Both", "TV Only", "GamePad Only" };
     const std::vector<std::string> arrangement = { "Automatic", "Vertical", "Horizontal", "Single Screen",
         "TV + GamePad (Horizontal)", "TV + GamePad (Vertical)" };
     const std::vector<std::string> sizing = { "Even", "Enlarge Top", "Enlarge Bottom", "Lean Top", "Lean Bottom" };
@@ -2499,6 +2502,7 @@ void ConsoleUI::settingsMenu() {
         case TAB_SCREEN:
             add("Screen Position", ScreenLayout::screenPosition, position);
             add("Screen Rotation", ScreenLayout::screenRotation, rotation);
+            add("Rotate On", ScreenLayout::rotateDisplays, rotateOn);
             add("Screen Arrangement", ScreenLayout::screenArrangement, arrangement);
             add("Screen Sizing", ScreenLayout::screenSizing, sizing);
             add("Screen Gap", ScreenLayout::screenGap, gap);

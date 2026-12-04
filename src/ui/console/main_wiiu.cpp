@@ -1068,6 +1068,14 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
         }
     }
 
+    // The game screens are turned on the gamepad by its own layout, which can differ from the TV's when only one display
+    // is rotated; their texture coordinates then go in the next quad's place
+    int drcRotation = (running && tw >= 240) ? gpLayout.rotation : rotation;
+    if (drcRotation != rotation) {
+        nextQuad();
+        uploadQuad(posCoords, &texCoords[drcRotation * 8], vtxColors);
+    }
+
     // Draw a texture on the gamepad
 #ifdef DRC_DEBUG
     drcDraws++;
@@ -1078,7 +1086,7 @@ void ConsoleUI::drawTexture(void *texture, float tx, float ty, float tw, float t
     GX2RSetAttributeBuffer(&colBuffer, 2, colBuffer.elemSize, bufOffset * 2);
     GX2Texture *drcTexture = tempTexture ? tempTexture : (GX2Texture*)texture;
     if (sharpScreen)
-        grid = sharpValues(sharp, drcTexture, tw, th, (x2a - x1a) * 427, (y1a - y2a) * 240, rotation, drawGrid);
+        grid = sharpValues(sharp, drcTexture, tw, th, (x2a - x1a) * 427, (y1a - y2a) * 240, drcRotation, drawGrid);
     if (drawDisplays & 2)
         drawQuad(drcTexture, filter, tempLast, sharpScreen ? sharp : nullptr, grid);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
@@ -1756,6 +1764,7 @@ int runUi(int, void *) {
     KPADInit();
     WPADEnableURCC(TRUE);
     WHBMountSdCard();
+    gpLayout.gamepad = true;
     gpLayout.update(854, 480, false);
 
     // Get the current TV render dimensions

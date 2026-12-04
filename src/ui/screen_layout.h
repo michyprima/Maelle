@@ -24,6 +24,7 @@ class ScreenLayout {
 public:
     static int screenPosition;
     static int screenRotation;
+    static int rotateDisplays; // Both, TV Only, GamePad Only
     static int screenArrangement;
     static int screenSizing; // Even, Enlarge Top, Enlarge Bottom, Lean Top, Lean Bottom
     static int screenGap;
@@ -54,6 +55,11 @@ public:
     // least the hinge at its thinnest and the borders around the screens
     bool frameHinge = false;
     bool singleIsBottom = false;
+
+    // Set by frontends for the GamePad's layout, so rotating only the TV or only the GamePad leaves the other upright;
+    // update sets the rotation this display's screens are drawn with
+    bool gamepad = false;
+    int rotation = 0;
 
     static void addSettings();
     int hingeReserve(bool single = false);
