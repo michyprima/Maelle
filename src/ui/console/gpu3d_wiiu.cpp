@@ -68,7 +68,8 @@ char gpu3dDraw[512];
 
 extern const uint8_t gpu3d_color_gsh[], gpu3d_modulate_gsh[], gpu3d_decal_gsh[], gpu3d_modtrans_gsh[], gpu3d_edge_gsh[],
     gpu3d_fog_gsh[], gpu3d_aa_gsh[], gpu3d_toon_gsh[], gpu3d_pack_gsh[], gpu3d_clear_gsh[], gpu3d_fill_gsh[], gpu3d_copy_gsh[],
-    gpu3d_toontrans_gsh[], gpu3d_rows_gsh[];
+    gpu3d_toontrans_gsh[], gpu3d_rows_gsh[], gpu3d_band_modulate_gsh[], gpu3d_band_modtrans_gsh[],
+    gpu3d_band_decal_gsh[], gpu3d_band_toon_gsh[], gpu3d_band_toontrans_gsh[];
 
 std::mutex gx2Mutex;
 
@@ -146,6 +147,7 @@ struct GpuDraw {
         return lines ? GX2_PRIMITIVE_MODE_LINES : quads ? GX2_PRIMITIVE_MODE_QUADS : GX2_PRIMITIVE_MODE_TRIANGLES;
     }
     bool noFog; // Whether this is translucent without fog, which turns fog off for the pixels it's drawn over
+    bool band; // Whether this draws polygons cut into bands, whose shaders work out texture coordinates like the DS's rows
     uint32_t first, count;
 };
 
@@ -153,6 +155,61 @@ struct GpuDraw {
 // it a second later, and the system then hangs on the way back to the Wii U menu
 static void drawVertices(GX2PrimitiveMode primitive, uint32_t count, uint32_t first) {
     if (count) GX2DrawEx(primitive, count, first, 1);
+}
+
+// Score how far a polygon's triangles would leave its texture from where the DS draws it, for each vertex the fan of
+// triangles could start from, and return the best start
+// A polygon's texture coordinates only follow one perspective mapping if they're flat across it, which they don't always
+// are: Mario Kart's Sky Garden floor has quads whose 4th corner is tens of texels from where the other 3 would put it.
+// The DS fills polygons a row at a time between their left and right edges, so the texture bends smoothly across them,
+// while each GPU triangle follows its own mapping, leaving a crease along the diagonals between them that moves with the
+// camera. Each start gives other diagonals, scored by how far their middles, where creases are about their widest, are
+// from the DS's rows, in 1/16 texels; polygons that follow one mapping score about 0 with any start
+template <typename VertexAt>
+static int fanScores(int size, VertexAt &vertex, float (&score)[10]) {
+    float x[10], y[10], q[10], s[10], t[10]; // Positions, then 1/W and the texture coordinates over W
+    for (int k = 0; k < size; k++) {
+        Vertex &v = vertex(k);
+        x[k] = v.x;
+        y[k] = v.y;
+        q[k] = 1.0f / ((v.w > 0) ? float(v.w) : 1.0f);
+        s[k] = v.s * q[k];
+        t[k] = v.t * q[k];
+    }
+
+    // How far, in 1/16 texels, a diagonal's middle is from where the DS's rows would put it; along an edge or across a
+    // row, 1/W and the coordinates over W change linearly on the screen
+    auto mismatch = [&](int a, int b) {
+        float mx = (x[a] + x[b]) / 2, my = (y[a] + y[b]) / 2;
+        float lx = 1e9f, rx = -1e9f, l[3] = {}, r[3] = {};
+        for (int e = 0; e < size; e++) {
+            int c = e, d = (e + 1 < size) ? e + 1 : 0;
+            if (y[c] == y[d] || my < std::min(y[c], y[d]) || my >= std::max(y[c], y[d])) continue;
+            float f = (my - y[c]) / (y[d] - y[c]), ex = x[c] + (x[d] - x[c]) * f;
+            float v[3] = { q[c] + (q[d] - q[c]) * f, s[c] + (s[d] - s[c]) * f, t[c] + (t[d] - t[c]) * f };
+            if (ex < lx) { lx = ex; memcpy(l, v, sizeof(l)); }
+            if (ex > rx) { rx = ex; memcpy(r, v, sizeof(r)); }
+        }
+        if (rx < lx) return 1e9f;
+        float f = (rx > lx) ? (mx - lx) / (rx - lx) : 0.0f;
+        float rq = l[0] + (r[0] - l[0]) * f, rs = l[1] + (r[1] - l[1]) * f, rt = l[2] + (r[2] - l[2]) * f;
+        float dq = q[a] + q[b], ds = (s[a] + s[b]) / dq - rs / rq, dt = (t[a] + t[b]) / dq - rt / rq;
+        return std::max(fabsf(ds), fabsf(dt));
+    };
+
+    // Score each start by its worst diagonal, working each diagonal out once
+    float diagonal[10][10];
+    for (int a = 0; a < size; a++)
+        for (int b = a + 2; b < size && b - a < size - 1; b++)
+            diagonal[a][b] = diagonal[b][a] = mismatch(a, b);
+    int best = 0;
+    for (int f = 0; f < size; f++) {
+        score[f] = 0;
+        for (int k = 2; k < size - 1; k++)
+            score[f] = std::max(score[f], diagonal[f][(f + k) % size]);
+        if (score[f] < score[best]) best = f;
+    }
+    return best;
 }
 
 class Gpu3DWiiU: public Gpu3DHardware {
@@ -174,6 +231,9 @@ private:
     static const uint32_t MAX_EDGE_INDICES = 2048 * 10 * 2; // Enough for every edge of the most polygons
 
     WHBGfxShaderGroup groups[13];
+    // The textured shaders for polygons cut into bands, indexed like groups: modulate, decal, translucent modulate, and
+    // toon or highlight shading and its translucent version at 7 and 12
+    WHBGfxShaderGroup bandGroups[13];
     WHBGfxShaderGroup farGroup; // The vertex color shaders with positions from the far end of the equal test's margin
     WHBGfxShaderGroup rowGroup; // The vertex shader that makes quads from row records, used with the other pixel shaders
     GX2Sampler samplers[9];
@@ -306,6 +366,27 @@ bool Gpu3DWiiU::init() {
         rowGroup.attributes[i].mask = rowGroup.attributes[0].mask;
     }
     if (!WHBGfxInitFetchShader(&rowGroup)) return false;
+
+    // Polygons cut into bands keep the values their shaders work texture coordinates out from in the texture bounds and
+    // far position, which they don't otherwise use
+    const uint8_t *bandShaders[13] = {};
+    bandShaders[1] = gpu3d_band_modulate_gsh;
+    bandShaders[2] = gpu3d_band_decal_gsh;
+    bandShaders[3] = gpu3d_band_modtrans_gsh;
+    bandShaders[7] = gpu3d_band_toon_gsh;
+    bandShaders[12] = gpu3d_band_toontrans_gsh;
+    for (int i = 0; i < 13; i++) {
+        if (!bandShaders[i]) continue;
+        if (!WHBGfxLoadGFDShaderGroup(&bandGroups[i], 0, bandShaders[i])) return false;
+        WHBGfxInitShaderAttribute(&bandGroups[i], "position", 0, offsetof(GpuVertex, pos), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        WHBGfxInitShaderAttribute(&bandGroups[i], "tex_coords", 0, offsetof(GpuVertex, tex), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        WHBGfxInitShaderAttribute(&bandGroups[i], "vtx_color", 0, offsetof(GpuVertex, color), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        WHBGfxInitShaderAttribute(&bandGroups[i], "vtx_attr", 0, offsetof(GpuVertex, attrib), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        WHBGfxInitShaderAttribute(&bandGroups[i], "band_coords", 0, offsetof(GpuVertex, bounds), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        WHBGfxInitShaderAttribute(&bandGroups[i], "band_q", 0, offsetof(GpuVertex, far), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        if (!WHBGfxInitFetchShader(&bandGroups[i])) return false;
+        bandGroups[i].pixelShader->regs.cb_shader_mask = 0xFF;
+    }
 
     // Set up nearest-neighbor samplers for each combination of clamping, repeating and flipping
     static const GX2TexClampMode modes[] = { GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_CLAMP_MODE_MIRROR };
@@ -1096,7 +1177,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 
     // Set the shaders and textures for a group of triangles
     auto bindDraw = [&](GpuDraw &draw) {
-        setShaders(groups[draw.shader], draw);
+        setShaders((draw.band ? bandGroups : groups)[draw.shader], draw);
         if (draw.texture) {
             // The shaders take texture coordinates in texels, and are given the size of a texel
             float texelSize[] = { 1.0f / draw.texture->surface.width, 1.0f / draw.texture->surface.height, 0, 0 };
@@ -1309,7 +1390,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 drawDraw(draw);
                 GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
             }
-            setShaders(groups[draw.shader == 7 ? 12 : 3], draw);
+            setShaders((draw.band ? bandGroups : groups)[draw.shader == 7 ? 12 : 3], draw);
         }
         if (draw.translucent && !equalMarks && clearUnblended) {
             // A translucent pixel over one with alpha 0 isn't blended on the DS, so its color is written as it is, which
@@ -1642,7 +1723,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             bool distances = dsAntiAlias && !translucent;
             HB_ADD_TICKS(HB_GPU_SETUP_US, hbSetup);
             HB_TICK_TIMER(hbVertex);
-            GpuVertex converted[10]; // Each polygon vertex is converted once, since the fan shares the first one
+            GpuVertex converted[10]; // Each polygon vertex is converted once, since the fan shares one
             for (int k = 0; k < polygon->size; k++)
                 convert(converted[k], k);
             HB_ADD_TICKS(HB_GPU_VERTEX_US, hbVertex);
@@ -1656,8 +1737,190 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     out.tex[2] = out.tex[3] = out.attrib[1] = 1000.0f;
                 }
             }
-            for (int j = 1; !wireframe && !strips && j + 1 < polygon->size; j++) {
-                int tri[3] = { 0, j, j + 1 };
+            // Textured polygons whose triangles would crease the texture by more than an eighth of a texel are cut into
+            // bands, which their shaders draw like the DS's rows; those whose shaders can't start the fan from the
+            // vertex whose diagonals crease the least instead, see fanScores
+            int start = 0;
+            bool band = false;
+            if (textured && !wireframe && !strips && polygon->size >= 4) {
+                float score[10];
+                int best = fanScores(polygon->size, vertex, score);
+                if (score[0] > 2.0f) {
+                    band = draw.shader != 0 && !draw.shadow && !polygon->depthTestEqual && bounds[0] == -1e9f &&
+                        count + (polygon->size - 1) * 6 <= MAX_VERTICES;
+                    if (!band && score[best] + 2.0f < score[0]) start = best;
+                }
+            }
+            draw.band = band;
+
+            // Cut a polygon into bands at the rows of its vertices, so each band has one left edge and one right edge,
+            // like the DS's rows between two vertices. Inside a band, the distances to the two edges and the edges'
+            // texture coordinates over W and 1/W on each row all change linearly across the screen, so the GPU's
+            // triangles carry them exactly, and the band shaders work out the texture coordinates from them as the DS
+            // does across a row. They're multiplied by the vertex's W, since the GPU divides interpolated values by the
+            // interpolated 1/W, which cancels out in the shaders' own division
+            if (band) {
+                int n = polygon->size;
+                float px[10], py[10], pz[10], pq[10], ps[10], pt[10];
+                for (int k = 0; k < n; k++) {
+                    Vertex &v = vertex(k);
+                    px[k] = v.x;
+                    py[k] = v.y;
+                    pz[k] = v.z;
+                    pq[k] = 1.0f / ((v.w > 0) ? float(v.w) : 1.0f);
+                    ps[k] = v.s / 16.0f * pq[k];
+                    pt[k] = v.t / 16.0f * pq[k];
+                }
+
+                // The rows of the vertices, in order, each once
+                float rows[10];
+                int rowsUsed = 0;
+                for (int k = 0; k < n; k++) {
+                    int r = 0;
+                    while (r < rowsUsed && rows[r] < py[k]) r++;
+                    if (r < rowsUsed && rows[r] == py[k]) continue;
+                    memmove(&rows[r + 1], &rows[r], (rowsUsed - r) * sizeof(float));
+                    rows[r] = py[k];
+                    rowsUsed++;
+                }
+
+                // The horizontal edge on a row, if there's one
+                auto flatEdge = [&](float y) {
+                    for (int e = 0; e < n; e++)
+                        if (py[e] == y && py[(e + 1) % n] == y && px[e] != px[(e + 1) % n]) return e;
+                    return -1;
+                };
+
+                // Make a band corner on an edge at a row, given where the band's left and right edges are on that row;
+                // everything else changes along the edge like on the DS, Z linearly and the rest with perspective
+                struct EdgePoint { float x, q, s, t; };
+                auto edgePoint = [&](int e, float y) -> EdgePoint {
+                    int a = e, b = (e + 1) % n;
+                    float f = (y - py[a]) / (py[b] - py[a]);
+                    return { px[a] + (px[b] - px[a]) * f, pq[a] + (pq[b] - pq[a]) * f, ps[a] + (ps[b] - ps[a]) * f,
+                        pt[a] + (pt[b] - pt[a]) * f };
+                };
+                auto corner = [&](GpuVertex &out, int e, float y, const EdgePoint &l, const EdgePoint &r) {
+                    int a = e, b = (e + 1) % n;
+                    float f = (y - py[a]) / (py[b] - py[a]);
+                    EdgePoint p = edgePoint(e, y);
+                    float g = f * pq[b] / p.q, w = 1.0f / p.q;
+                    copyVertex(out, converted[a]);
+                    place(out, p.x, y, pz[a] + (pz[b] - pz[a]) * f, w);
+                    for (int c = 0; c < 3; c++)
+                        out.color[c] = converted[a].color[c] + (converted[b].color[c] - converted[a].color[c]) * g;
+                    out.tex[0] = (p.x - l.x) * w;
+                    out.tex[1] = (r.x - p.x) * w;
+                    out.bounds[0] = l.s * w;
+                    out.bounds[1] = r.s * w;
+                    out.bounds[2] = l.t * w;
+                    out.bounds[3] = r.t * w;
+                    out.far[0] = r.q * w;
+                    out.far[1] = l.q * w;
+                    out.far[2] = out.far[3] = 0.0f;
+                };
+
+                // The distance to a polygon edge from a point, as the fan's triangles work it out, positive inside
+                auto edgeDistance = [&](int e, float x, float y) {
+                    int a = e, b = (e + 1) % n;
+                    float dx = px[b] - px[a], dy = py[b] - py[a];
+                    bool xMajor = fabsf(dx) > fabsf(dy);
+                    if (!dx && !dy) return 1000.0f;
+                    float k = xMajor ? (dy / dx) : (dx / dy);
+                    float c0 = xMajor ? (k * px[a] - py[a]) : (k * py[a] - px[a]);
+                    auto across = [&](float ax, float ay) { return xMajor ? (ay - k * ax + c0) : (ax - k * ay + c0); };
+                    float side = 0;
+                    for (int o = 2; o < n && !side; o++)
+                        side = across(px[(a + o) % n], py[(a + o) % n]);
+                    if (!side) return 1000.0f;
+                    return across(x + 0.5f - EDGE_BIAS, y + 0.5f - EDGE_BIAS) * ((side > 0) ? 1.0f : -1.0f);
+                };
+
+                bool crackEdges = fillCracks && draw.solid && edgeCount + n * 4 <= MAX_EDGE_INDICES;
+                for (int i = 0; i + 1 < rowsUsed; i++) {
+                    // Find the band's left and right edges halfway down it
+                    float top = rows[i], bottom = rows[i + 1], middle = (top + bottom) / 2;
+                    int left = -1, right = -1;
+                    float leftX = 1e9f, rightX = -1e9f;
+                    for (int e = 0; e < n; e++) {
+                        int a = e, b = (e + 1) % n;
+                        if (py[a] == py[b] || middle < std::min(py[a], py[b]) || middle > std::max(py[a], py[b])) continue;
+                        float x = edgePoint(e, middle).x;
+                        if (x < leftX) { leftX = x; left = e; }
+                        if (x > rightX) { rightX = x; right = e; }
+                    }
+                    if (left < 0 || left == right) continue;
+
+                    // Make its corners: top left, top right, bottom right and bottom left
+                    EdgePoint tl = edgePoint(left, top), tr = edgePoint(right, top);
+                    EdgePoint bl = edgePoint(left, bottom), br = edgePoint(right, bottom);
+                    GpuVertex corners[4];
+                    corner(corners[0], left, top, tl, tr);
+                    corner(corners[1], right, top, tl, tr);
+                    corner(corners[2], right, bottom, bl, br);
+                    corner(corners[3], left, bottom, bl, br);
+                    float cx[4] = { tl.x, tr.x, br.x, bl.x }, cy[4] = { top, top, bottom, bottom };
+
+                    // Each corner lists the polygon edges it's on: left, right, and the polygon's own top or bottom edge
+                    // if it's horizontal; a triangle side is on a polygon edge if both its corners are
+                    bool topPoint = (tl.x == tr.x), bottomPoint = (bl.x == br.x);
+                    int topEdge = (i == 0 && !topPoint) ? flatEdge(top) : -1;
+                    int bottomEdge = (i + 2 == rowsUsed && !bottomPoint) ? flatEdge(bottom) : -1;
+                    int on[4] = { 1 | (topPoint ? 2 : 0) | ((topEdge >= 0) ? 4 : 0), 2 | (topPoint ? 1 : 0) | ((topEdge >= 0) ? 4 : 0),
+                        2 | (bottomPoint ? 1 : 0) | ((bottomEdge >= 0) ? 8 : 0), 1 | (bottomPoint ? 2 : 0) | ((bottomEdge >= 0) ? 8 : 0) };
+                    int edgeOf[4] = { left, right, topEdge, bottomEdge };
+
+                    // Draw the band as 2 triangles, or 1 where it narrows to a point
+                    int tris[2][3], triCount = 0, at[4] = { -1, -1, -1, -1 };
+                    if (!topPoint) { tris[triCount][0] = 0; tris[triCount][1] = 1; tris[triCount][2] = 2; triCount++; }
+                    if (!bottomPoint || topPoint) { tris[triCount][0] = 0; tris[triCount][1] = 2; tris[triCount][2] = 3; triCount++; }
+                    for (int k = 0; k < triCount; k++) {
+                        int *tri = tris[k];
+                        float dist[3][3];
+                        for (int e = 0; e < 3; e++) {
+                            // The side opposite each corner, measured from each corner
+                            int u = tri[(e + 1) % 3], v = tri[(e + 2) % 3], shared = on[u] & on[v], edge = -1;
+                            for (int bit = 0; bit < 4 && edge < 0; bit++)
+                                if (shared & (1 << bit)) edge = edgeOf[bit];
+                            for (int c = 0; c < 3; c++)
+                                dist[c][e] = !distances ? 0.0f : (edge >= 0) ? edgeDistance(edge, cx[tri[c]], cy[tri[c]]) : 1000.0f;
+                        }
+                        for (int c = 0; c < 3; c++) {
+                            GpuVertex &out = vertices[count];
+                            claimBlock(&out);
+                            claimBlock(&out.color);
+                            claimBlock(&out.bounds);
+                            copyVertex(out, corners[tri[c]]);
+                            out.tex[2] = dist[c][0];
+                            out.tex[3] = dist[c][1];
+                            out.attrib[1] = dist[c][2];
+                            if (at[tri[c]] < 0) at[tri[c]] = count;
+                            count++;
+                        }
+                    }
+
+                    // List the band's sides on the polygon's outline for filling cracks, where a band that narrows to a
+                    // point only has one of the corners there
+                    if (crackEdges) {
+                        auto addEdge = [&](int u, int v) {
+                            if (topPoint && u == 1) u = 0;
+                            if (topPoint && v == 1) v = 0;
+                            if (bottomPoint && u == 3) u = 2;
+                            if (bottomPoint && v == 3) v = 2;
+                            if (at[u] < 0 || at[v] < 0 || at[u] == at[v]) return;
+                            edgeIndices[edgeCount++] = at[u];
+                            edgeIndices[edgeCount++] = at[v];
+                        };
+                        addEdge(0, 3);
+                        if (!topPoint || !bottomPoint) addEdge(1, 2);
+                        if (topEdge >= 0) addEdge(0, 1);
+                        if (bottomEdge >= 0) addEdge(3, 2);
+                    }
+                }
+            }
+
+            for (int j = 1; !wireframe && !strips && !band && j + 1 < polygon->size; j++) {
+                int tri[3] = { start, (start + j) % polygon->size, (start + j + 1) % polygon->size };
                 float dist[3][3] = {};
                 if (distances) {
                     bool outer[3] = { true, j + 2 == polygon->size, j == 1 }; // The edges opposite each vertex
@@ -1819,7 +2082,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 
             // List the polygon's edges, using the fan's vertices: the first triangle has the first 3 polygon vertices,
             // and the last vertex of each later one is the next polygon vertex
-            if (fillCracks && draw.solid && !wireframe && !strips && edgeCount + polygon->size * 2 <= MAX_EDGE_INDICES) {
+            if (fillCracks && draw.solid && !wireframe && !strips && !band && edgeCount + polygon->size * 2 <= MAX_EDGE_INDICES) {
                 auto fanVertex = [&](int k) { return draw.first + ((k < 2) ? k : ((k - 2) * 3 + 2)); };
                 for (int k = 0; k < polygon->size; k++) {
                     edgeIndices[edgeCount++] = fanVertex(k);
@@ -1838,6 +2101,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     last->depthWrite == draw.depthWrite && last->stencil == draw.stencil && last->split == draw.split &&
                     last->shadow == draw.shadow && !draw.clearMask && last->lines == draw.lines &&
                     last->quads == draw.quads && last->rows == draw.rows && last->noFog == draw.noFog &&
+                    last->band == draw.band &&
                     last->first + last->count == draw.first && draws.size() > sentDraws)
                 last->count += draw.count;
             else

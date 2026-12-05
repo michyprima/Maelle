@@ -1,0 +1,116 @@
+; $MODE = "UniformRegister"
+; $SAMPLER_VARS[0].name = "texture"
+; $SAMPLER_VARS[0].type = "sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "toonTable"
+; $SAMPLER_VARS[1].type = "sampler2D"
+; $SAMPLER_VARS[1].location = 1
+; $UNIFORM_VARS[0].name = "texelSize"
+; $UNIFORM_VARS[0].type = "float4"
+; $UNIFORM_VARS[0].count = 1
+; $UNIFORM_VARS[0].offset = 0
+; $UNIFORM_VARS[0].block = -1
+; $UNIFORM_VARS[1].name = "toonMode"
+; $UNIFORM_VARS[1].type = "float4"
+; $UNIFORM_VARS[1].count = 1
+; $UNIFORM_VARS[1].offset = 4
+; $UNIFORM_VARS[1].block = -1
+; $UNIFORM_VARS[2].name = "attribEncode"
+; $UNIFORM_VARS[2].type = "float4"
+; $UNIFORM_VARS[2].count = 2
+; $UNIFORM_VARS[2].offset = 8
+; $UNIFORM_VARS[2].block = -1
+; $NUM_SPI_PS_INPUT_CNTL = 5
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[2].SEMANTIC = 2
+; $SPI_PS_INPUT_CNTL[2].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[3].SEMANTIC = 3
+; $SPI_PS_INPUT_CNTL[3].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[4].SEMANTIC = 4
+; $SPI_PS_INPUT_CNTL[4].DEFAULT_VAL = 1
+; $SQ_PGM_EXPORTS_PS.EXPORT_MODE = 4
+; $CB_SHADER_CONTROL.RT0_ENABLE = true
+; $CB_SHADER_CONTROL.RT1_ENABLE = true
+; $DB_SHADER_CONTROL.KILL_ENABLE = true
+
+; The version for polygons cut into bands, which work out texture coordinates like the DS does across a row, as
+; gpu3d_band_modulate.psh describes; R3 and R4 have the band values, and there are no texel bounds.
+; The translucent pixels of toon and highlight shading, for full-alpha polygons with translucent textures, which also
+; give opaque pixels: those are drawn first by the toon shader, so this one drops them, like the modulate shader's
+; translucent version. Otherwise the same as the toon shader.
+; Toon and highlight shading: the toon table texture has the 32 toon colors, picked for each pixel by half its red
+; level, like the DS. With C1 = (1, 0), it's highlight shading, which adds the toon color to the texel times the
+; vertex color; with C1 = (0, 1), it's toon shading, which multiplies the texel by the toon color. Untextured
+; polygons use a white texel. Texture coordinates are handled like the modulate shader, with C0 the size of a texel
+; and R3 the lowest and highest texels.
+; R0.zw and R2.y have the distances to the polygon's outer edges from the pixel center; the nearest one gives how much
+; of the pixel the polygon covers, for anti-aliasing. How much isn't covered goes in the fraction of the ID and flags
+; attribute, which is whole otherwise, scaled to stay below 1. Instructions are packed into groups
+; by the rules in README.md, which the assembler doesn't check.
+; The attributes are then encoded by C2 and C3, which leave them as they are for full-precision attributes, or fit
+; them in 16 bits each: the ID and flags times C2.x plus C2.y, and the depth times C2.z, or with C3.x set, its log
+; times C2.w.
+00 ALU: ADDR(32) CNT(34)
+    0  x: MUL R7.x, R0.y, R3.x
+       y: MUL R7.y, R0.y, R3.z
+       z: MUL R7.z, R0.y, R4.y
+    1  x: MULADD R7.x, R0.x, R3.y, R7.x
+       y: MULADD R7.y, R0.x, R3.w, R7.y
+       z: MULADD R7.z, R0.x, R4.x, R7.z
+    2  t: RECIP_IEEE R7.w, R7.z
+    3  x: MUL R0.x, R7.x, R7.w
+       y: MUL R0.y, R7.y, R7.w
+    4  x: MIN R5.x, R0.z, R0.w
+       y: ADD R0.y, R0.y, (0x3B000000, 0.001953125f).x
+    5  x: MIN R5.x, R5.x, R2.y
+       y: FLOOR R0.y, R0.y
+    6  x: ADD R5.x, R5.x, 0.5f
+    7  x: MAX R5.x, R5.x, 0.0f
+    8  x: MIN R5.x, R5.x, 1.0f
+       y: ADD R0.y, R0.y, 0.5f
+    9  x: ADD R5.x, -R5.x, 1.0f
+       y: MUL R0.y, R0.y, C0.y
+   10  x: ADD R0.x, R0.x, (0x3B000000, 0.001953125f).x
+       y: MOV R6.y, 0.5f
+   11  x: FLOOR R0.x, R0.x
+   12  x: ADD R0.x, R0.x, 0.5f
+   13  x: MUL R0.x, R0.x, C0.x
+   14  x: MUL R6.x, R1.x, (0x41FC0000, 31.5f).x
+   15  x: ADD R6.x, R6.x, (0x3A83126F, 0.001f).x
+   16  x: FLOOR R6.x, R6.x
+   17  x: ADD R6.x, R6.x, 0.5f
+   18  x: MUL R6.x, R6.x, (0x3D000000, 0.03125f).x
+01 TEX: ADDR(96) CNT(2) VALID_PIX
+   19  SAMPLE R0, R0.xy00, t0, s0
+   20  SAMPLE R7, R6.xy00, t1, s1
+02 ALU: ADDR(66) CNT(26)
+   21  x: MUL R8.x, R1.x, C1.x
+       y: MUL R8.y, R1.y, C1.x
+       z: MUL R8.z, R1.z, C1.x
+       w: MUL R0.w, R0.w, R1.w
+   22  x: MULADD R8.x, R7.x, C1.y, R8.x
+       y: MULADD R8.y, R7.y, C1.y, R8.y
+       z: MULADD R8.z, R7.z, C1.y, R8.z
+   23  x: MUL R0.x, R0.x, R8.x
+       y: MUL R0.y, R0.y, R8.y
+       z: MUL R0.z, R0.z, R8.z
+   24  x: MULADD R0.x, R7.x, C1.x, R0.x
+       y: MULADD R0.y, R7.y, C1.x, R0.y
+       z: MULADD R0.z, R7.z, C1.x, R0.z
+   25  x: KILLGT ____, R0.w, (0x3F7D70A4, 0.99f).x
+   26  t: RECIP_IEEE R4.x, R2.z
+   27  x: ADD R2.x, R2.x, 0.5f
+       y: MUL R2.y, R2.w, R4.x
+   28  x: FLOOR R2.x, R2.x
+       z: MUL R4.z, R2.y, C2.z
+   29  x: MULADD R2.x, R5.x, (0x3F7C0000, 0.984375f).x, R2.x
+   30  x: MULADD R2.x, R2.x, C2.x, C2.y
+   31  t: LOG_IEEE R4.y, R2.y
+   32  y: MUL R4.y, R4.y, C2.w
+   33  y: CNDE R2.y, C3.x, R4.z, R4.y
+03 EXP: PIX0, R0
+04 EXP_DONE: PIX1, R2
+END_OF_PROGRAM
