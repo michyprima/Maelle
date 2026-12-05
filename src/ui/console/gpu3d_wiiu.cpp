@@ -224,7 +224,7 @@ static int fanScores(int size, PolygonFloats &p, float (&score)[10]) {
     for (int f = 0; f < size; f++) {
         score[f] = 0;
         for (int k = 2; k < size - 1; k++)
-            score[f] = std::max(score[f], diagonal[f][(f + k) % size]);
+            score[f] = std::max(score[f], diagonal[f][(f + k < size) ? f + k : f + k - size]);
         if (score[f] < score[best]) best = f;
     }
     return best;
@@ -1804,6 +1804,11 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 int n = polygon->size;
                 const float *px = pf.x, *py = pf.y, *pz = pf.z, *pq = pf.q, *ps = pf.sq, *pt = pf.tq;
 
+                // Each vertex's next one, instead of taking remainders, since dividing integers is slow on the CPU
+                int next[10];
+                for (int k = 0; k < n; k++)
+                    next[k] = (k + 1 < n) ? k + 1 : 0;
+
                 // The rows of the vertices, in order, each once
                 float rows[10];
                 int rowsUsed = 0;
@@ -1819,7 +1824,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 // The horizontal edge on a row, if there's one
                 auto flatEdge = [&](float y) {
                     for (int e = 0; e < n; e++)
-                        if (py[e] == y && py[(e + 1) % n] == y && px[e] != px[(e + 1) % n]) return e;
+                        if (py[e] == y && py[next[e]] == y && px[e] != px[next[e]]) return e;
                     return -1;
                 };
 
@@ -1828,7 +1833,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 float lineK[10], lineC[10], lineSign[10];
                 bool lineX[10];
                 for (int e = 0; distances && e < n; e++) {
-                    int a = e, b = (e + 1) % n;
+                    int a = e, b = next[e];
                     float dx = px[b] - px[a], dy = py[b] - py[a];
                     lineSign[e] = 0;
                     if (!dx && !dy) continue;
@@ -1837,7 +1842,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     float c0 = lineC[e] = xMajor ? (k * px[a] - py[a]) : (k * py[a] - px[a]);
                     float side = 0;
                     for (int o = 2; o < n && !side; o++) {
-                        float ox = px[(a + o) % n], oy = py[(a + o) % n];
+                        int v = (a + o < n) ? a + o : a + o - n;
+                        float ox = px[v], oy = py[v];
                         side = xMajor ? (oy - k * ox + c0) : (ox - k * oy + c0);
                     }
                     lineSign[e] = (side > 0) ? 1.0f : (side < 0) ? -1.0f : 0.0f;
@@ -1852,7 +1858,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 // vertices exactly, so a band that narrows to a point has the same X on both sides
                 struct EdgePoint { float x, q, s, t, f; };
                 auto edgePoint = [&](int e, float y) -> EdgePoint {
-                    int a = e, b = (e + 1) % n;
+                    int a = e, b = next[e];
                     if (y == py[a]) return { px[a], pq[a], ps[a], pt[a], 0.0f };
                     if (y == py[b]) return { px[b], pq[b], ps[b], pt[b], 1.0f };
                     float f = (y - py[a]) * pf.invHeight[e];
@@ -1866,7 +1872,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     float middle = (rows[i] + rows[i + 1]) * 0.5f, leftX = 1e9f, rightX = -1e9f;
                     leftEdge[i] = rightEdge[i] = -1;
                     for (int e = 0; e < n; e++) {
-                        int a = e, b = (e + 1) % n;
+                        int a = e, b = next[e];
                         if (!pf.invHeight[e] || middle < std::min(py[a], py[b]) || middle > std::max(py[a], py[b])) continue;
                         float x = px[a] + (px[b] - px[a]) * (middle - py[a]) * pf.invHeight[e];
                         if (x < leftX) { leftX = x; leftEdge[i] = e; }
@@ -1882,7 +1888,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                         points[side] = edgePoint(edges[side], y);
                     const EdgePoint &l = points[0], &r = points[1];
                     for (int side = 0; side < 2; side++) {
-                        int a = edges[side], b = (a + 1) % n;
+                        int a = edges[side], b = next[a];
                         const EdgePoint &p = points[side];
                         GpuVertex &v = out[side];
                         float w = 1.0f / p.q, g = p.f * pq[b] * w;
@@ -1906,15 +1912,18 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 };
 
                 // Make each row's corners once, on the edges of the band below it, or of the band above it for the last
-                // row or when the band below has no width; a band shares the corners of the row it ends on when its own
-                // edges give the same points there, which they do unless rounding crossed its edges
+                // row or when the band below has no width; a band shares the corners of the row it ends on when they
+                // were made on its own edges, or when its edges give the same points there, which they do unless
+                // rounding crossed them
                 GpuVertex rowCorner[10][2];
                 EdgePoint rowPoint[10][2];
+                int rowFrom[10];
                 auto usable = [&](int i) { return i >= 0 && i + 1 < rowsUsed && leftEdge[i] >= 0 && leftEdge[i] != rightEdge[i]; };
                 for (int i = 0; i < rowsUsed; i++) {
                     int from = usable(i) ? i : usable(i - 1) ? i - 1 : -1;
                     if (from < 0) continue;
                     makeRow(rowCorner[i], rowPoint[i], rows[i], leftEdge[from], rightEdge[from]);
+                    rowFrom[i] = from;
                 }
 
                 bool crackEdges = fillCracks && draw.solid && edgeCount + n * 4 <= MAX_EDGE_INDICES;
@@ -1929,7 +1938,9 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     EdgePoint ownPoints[2];
                     const GpuVertex *bottomCorner = rowCorner[i + 1];
                     const EdgePoint *bottomPoints = rowPoint[i + 1];
-                    if (!samePoint(edgePoint(left, bottom), rowPoint[i + 1][0]) || !samePoint(edgePoint(right, bottom), rowPoint[i + 1][1])) {
+                    bool sameEdges = (leftEdge[rowFrom[i + 1]] == left && rightEdge[rowFrom[i + 1]] == right);
+                    if (!sameEdges && (!samePoint(edgePoint(left, bottom), rowPoint[i + 1][0]) ||
+                            !samePoint(edgePoint(right, bottom), rowPoint[i + 1][1]))) {
                         makeRow(ownBottom, ownPoints, bottom, left, right);
                         bottomCorner = ownBottom;
                         bottomPoints = ownPoints;
@@ -1956,7 +1967,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                         float dist[3][3];
                         for (int e = 0; e < 3; e++) {
                             // The side opposite each corner, measured from each corner
-                            int u = tri[(e + 1) % 3], v = tri[(e + 2) % 3], shared = on[u] & on[v], edge = -1;
+                            static const int after[3] = { 1, 2, 0 }, before[3] = { 2, 0, 1 };
+                            int u = tri[after[e]], v = tri[before[e]], shared = on[u] & on[v], edge = -1;
                             for (int bit = 0; bit < 4 && edge < 0; bit++)
                                 if (shared & (1 << bit)) edge = edgeOf[bit];
                             for (int c = 0; c < 3; c++)
