@@ -29,6 +29,10 @@
 ; coordinates near texel edges to the nearest, which picks the next texel where the DS wouldn't. A tiny bias keeps
 ; coordinates that are whole numbers from falling just short. C0 has the size of a texel. R3 has the lowest and highest
 ; texels the polygon can read, which keep high-res 3D from reading texels the DS wouldn't.
+; Decal blends the texel and the vertex color like the DS: (texel * alpha + vertex * (63 - alpha)) / 64 in 6-bit
+; levels, rounded down, so an opaque texel comes out a level below its own color, as GBATEK gives it. Texels are
+; turned back into levels like the pack shader does, the vertex color is in levels already, and the result is
+; written as (4 * level + 2) / 255, which the pack shader turns back into that level.
 ; R0.zw and R2.y have the distances to the polygon's outer edges from the pixel center; the nearest one gives how much
 ; of the pixel the polygon covers, for anti-aliasing. How much isn't covered goes in the fraction of the ID and flags
 ; attribute, which is whole otherwise, scaled to stay below 1.
@@ -54,28 +58,56 @@
     9  x: MIN R0.x, R0.x, R3.z
    10  x: ADD R0.x, R0.x, 0.5f
    11  x: MUL R0.x, R0.x, C0.x
-01 TEX: ADDR(80) CNT(1) VALID_PIX
+01 TEX: ADDR(112) CNT(1) VALID_PIX
    12  SAMPLE R0, R0.xy00, t0, s0
-02 ALU: ADDR(52) CNT(20)
-   13  x: ADD R6.x, R0.x, -R1.x
-       y: ADD R6.y, R0.y, -R1.y
-       z: ADD R6.z, R0.z, -R1.z
-   14  x: MUL R6.x, R6.x, R0.w
-       y: MUL R6.y, R6.y, R0.w
-       z: MUL R6.z, R6.z, R0.w
-   15  x: ADD R1.x, R1.x, R6.x
-       y: ADD R1.y, R1.y, R6.y
-       z: ADD R1.z, R1.z, R6.z
-   16  t: RECIP_IEEE R4.x, R2.z
-   17  x: ADD R2.x, R2.x, 0.5f
+02 ALU: ADDR(52) CNT(60)
+   13  x: MUL R6.x, R0.x, (0x427F0000, 63.75f).x
+       y: MUL R6.y, R0.y, (0x427F0000, 63.75f).y
+       z: MUL R6.z, R0.z, (0x427F0000, 63.75f).z
+       w: MUL R6.w, R0.w, (0x427F0000, 63.75f).w
+   14  x: ADD R6.x, R6.x, (0x3A83126F, 0.001f).x
+       y: ADD R6.y, R6.y, (0x3A83126F, 0.001f).y
+       z: ADD R6.z, R6.z, (0x3A83126F, 0.001f).z
+       w: ADD R6.w, R6.w, (0x3A83126F, 0.001f).w
+   15  x: FLOOR R6.x, R6.x
+       y: FLOOR R6.y, R6.y
+       z: FLOOR R6.z, R6.z
+       w: FLOOR R6.w, R6.w
+   16  x: MULADD R7.x, R1.x, (0x427C0000, 63.0f).x, 0.5f
+       y: MULADD R7.y, R1.y, (0x427C0000, 63.0f).y, 0.5f
+       z: MULADD R7.z, R1.z, (0x427C0000, 63.0f).z, 0.5f
+       w: ADD R7.w, -R6.w, (0x427C0000, 63.0f).w
+   17  x: FLOOR R7.x, R7.x
+       y: FLOOR R7.y, R7.y
+       z: FLOOR R7.z, R7.z
+   18  x: MUL R8.x, R6.x, R6.w
+       y: MUL R8.y, R6.y, R6.w
+       z: MUL R8.z, R6.z, R6.w
+   19  x: MULADD R8.x, R7.x, R7.w, R8.x
+       y: MULADD R8.y, R7.y, R7.w, R8.y
+       z: MULADD R8.z, R7.z, R7.w, R8.z
+   20  x: MUL R8.x, R8.x, (0x3C800000, 0.015625f).x
+       y: MUL R8.y, R8.y, (0x3C800000, 0.015625f).y
+       z: MUL R8.z, R8.z, (0x3C800000, 0.015625f).z
+   21  x: FLOOR R8.x, R8.x
+       y: FLOOR R8.y, R8.y
+       z: FLOOR R8.z, R8.z
+   22  x: MUL R1.x, R8.x, (0x3C808081, 0.015686275f).x
+       y: MUL R1.y, R8.y, (0x3C808081, 0.015686275f).y
+       z: MUL R1.z, R8.z, (0x3C808081, 0.015686275f).z
+   23  x: ADD R1.x, R1.x, (0x3C008081, 0.007843138f).x
+       y: ADD R1.y, R1.y, (0x3C008081, 0.007843138f).y
+       z: ADD R1.z, R1.z, (0x3C008081, 0.007843138f).z
+   24  t: RECIP_IEEE R4.x, R2.z
+   25  x: ADD R2.x, R2.x, 0.5f
        y: MUL R2.y, R2.w, R4.x
-   18  x: FLOOR R2.x, R2.x
+   26  x: FLOOR R2.x, R2.x
        z: MUL R4.z, R2.y, C2.z
-   19  x: MULADD R2.x, R5.x, (0x3F7C0000, 0.984375f).x, R2.x
-   20  x: MULADD R2.x, R2.x, C2.x, C2.y
-   21  t: LOG_IEEE R4.y, R2.y
-   22  y: MUL R4.y, R4.y, C2.w
-   23  y: CNDE R2.y, C3.x, R4.z, R4.y
+   27  x: MULADD R2.x, R5.x, (0x3F7C0000, 0.984375f).x, R2.x
+   28  x: MULADD R2.x, R2.x, C2.x, C2.y
+   29  t: LOG_IEEE R4.y, R2.y
+   30  y: MUL R4.y, R4.y, C2.w
+   31  y: CNDE R2.y, C3.x, R4.z, R4.y
 03 EXP: PIX0, R1
 04 EXP_DONE: PIX1, R2
 END_OF_PROGRAM
