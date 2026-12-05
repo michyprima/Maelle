@@ -1416,10 +1416,13 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             // pixels are the ones still at the clear depth without a translucent pixel on them, so the polygon is first
             // drawn at the clear depth, testing it to be equal, to set the stencil's top bit there; the polygon is then
             // drawn unblended where it's set, clearing it, and as usual everywhere else, where the ID it wrote stops it
+            // Shadow masks use the same bit, and where a shadow skips pixels of its own ID their marks stay, so the bit
+            // is cleared under the rest of the polygon first; Spirit Tracks' train, whose shadow has the train's ID,
+            // otherwise got its sparkles drawn unblended over it, with their alpha near 0, which showed as black squares
             if (masksEnd) marksLost = true;
             GX2SetViewport(0, 0, width, height, depthClear, depthClear);
             GX2SetDepthStencilControl(TRUE, FALSE, GX2_COMPARE_FUNC_EQUAL, TRUE, FALSE, GX2_COMPARE_FUNC_EQUAL,
-                GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP,
+                GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_ZERO, GX2_STENCIL_FUNCTION_ZERO,
                 GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP,
                 GX2_STENCIL_FUNCTION_KEEP);
             GX2SetStencilMask(0x40, 0x80, 0x80, 0x40, 0x80, 0x80); // No translucent flag; set the top bit
