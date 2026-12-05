@@ -89,6 +89,7 @@ enum EmuCountSlot {
     EC_JIT_COMPILED, // JIT blocks compiled
     EC_JIT_RETIRED, // JIT blocks dropped because their code was overwritten
     EC_JIT_RESETS, // Times the JIT dropped all its code
+    EC_JIT_EVICTS, // Times the JIT emptied a chunk of its codegen area to make room
     EC_JIT_WRITES, // Writes to pages with compiled code, which take a slow path
     EC_INTERP9, // ARM9 instructions run by the interpreter in the run loops, without compiled code
     EC_COUNT

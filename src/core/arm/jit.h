@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -117,6 +118,10 @@ struct JitBlock {
     uint8_t afterFetch = 0; // Offset in the code past a check that the code cache holds only the first line, or 0
     bool hle = false; // Whether its only instruction stands for a whole routine, see hle_math.cpp
     bool exact = false; // Whether it checks whether to stop after every instruction, even with fast timing
+    bool retired = false; // Whether it was dropped and waits to be deleted
+    int chunk = -1, chunkPos = -1; // The chunk of the codegen area its code is in, and its place in that chunk's list
+    JitBlock *entryHost = nullptr; // For an entry point into another block's code, that block
+    std::vector<JitBlock*> entryBlocks; // Entry points into this block's code, which go when it does
 
     static void *operator new(size_t size);
     static void operator delete(void *block);
@@ -221,6 +226,14 @@ private:
 
     // Generated code, starting with shared entry, exit, dispatch and per-instruction routines
     uint8_t *codeArea = nullptr, *codeStart = nullptr, *codePtr = nullptr, *codeEnd = nullptr;
+
+    // Blocks are generated into chunks of the area, each listing the blocks with code in it, so a chunk can be used again
+    // once its blocks are all deleted; when none is free, the chunk with the fewest blocks is emptied, rather than all code
+    static const uint32_t CHUNK_SIZE = 0x40000;
+    std::vector<std::vector<JitBlock*>> chunks;
+    int codeChunk = 0; // The chunk being generated into
+    uint8_t *chunkStart(int chunk) { return codeStart + chunk * CHUNK_SIZE; }
+    uint8_t *chunkEnd(int chunk) { return std::min(codeStart + (chunk + 1) * CHUNK_SIZE, codeEnd); }
     void *codeEnter = nullptr, *codeExit = nullptr, *codeDispatch = nullptr;
     void *codeRefresh = nullptr, *codeDispatchMiss = nullptr;
     uint32_t runCycles = 0; // Cycles of the run being generated so far that its check adds as a constant
@@ -259,6 +272,11 @@ private:
     uint8_t *pageHost(int page);
     JitBlock *compile(uint32_t address, bool thumb, uint8_t *host, int index);
     void retire(JitBlock *block);
+    void emptyGraveyard();
+    void joinChunk(JitBlock *block);
+    void leaveChunk(JitBlock *block);
+    bool reserve(size_t size);
+    void evictChunk();
     JitBlock *lookup(uint32_t address, bool thumb);
     void addLinked(JitBlock *block);
     void unlinkIncoming(JitBlock *block);

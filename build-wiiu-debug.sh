@@ -30,6 +30,8 @@
 #   nandlog      Every NAND and SD card command, interrupt and written block in nandlog.txt, for saves that hang
 #   shadertest   Every packed color drawn through the packed screen shader, and every GBA color through the GBA one, at
 #                startup and checked against the CPU's conversion, with the results in shadertest.txt
+#   jitchunks    Generated code limited to 2MB of the codegen area, so it fills within minutes and the JIT reuses and
+#                empties chunks of it all the time, as it otherwise only does after a long time playing
 #   gpucrc       A hash of every frame the GPU 3D renderer finishes in gpucrc.bin, with the emulated frame it was
 #                handed over in, to check that the GPU's output is the same between builds
 set -e
@@ -37,7 +39,7 @@ cd "$(dirname "$0")"
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro} DEVKITPPC=${DEVKITPPC:-/opt/devkitpro/devkitPPC}
 BASE='-g -Ofast -fno-allow-store-data-races -flto -ffunction-sections -DESPRESSO -mcpu=750 -meabi -mhard-float $(INCLUDE) -D__WIIU__ -D__WUT__ -DENDIAN_BIG -DNO_FDOPEN -DLOG_LEVEL=0'
 
-[ $# -gt 0 ] || { sed -n '2,34p' "$0"; exit 1; }
+[ $# -gt 0 ] || { sed -n '2,36p' "$0"; exit 1; }
 for variant in "$@"; do
     case $variant in
         heartbeat) flags='-DHEARTBEAT'; name=maelle-hb; title='Maelle Heartbeat' ;;
@@ -63,6 +65,7 @@ for variant in "$@"; do
         frameart) flags='-DFRAME_ART_TEST'; name=maelle-frameart; title='Maelle Frame Art' ;;
         nandlog) flags='-DNAND_LOG'; name=maelle-nandlog; title='Maelle NAND Log' ;;
         shadertest) flags='-DSHADER_TEST'; name=maelle-shadertest; title='Maelle Shader Test' ;;
+        jitchunks) flags='-DJIT_CODEGEN_LIMIT=0x200000'; name=maelle-jitchunks; title='Maelle JIT Chunks' ;;
         gpucrc) flags='-DGPU_CRC'; name=maelle-gpucrc; title='Maelle GPU CRC' ;;
         *) echo "Unknown variant: $variant"; exit 1 ;;
     esac

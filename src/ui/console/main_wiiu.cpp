@@ -2141,11 +2141,11 @@ int logHeartbeat(int, void *) {
             const uint32_t *t = r.ticks, *c = r.counts;
             fprintf(file, "   %s: wall %u display %u | arm9 %u arm7 %u tasks %u compile %u geometry %u audio %u | "
                 "2D line waits %u, join A %u B %u, 3D join %u, frame copy %u (hi-res %u) | jit compiled %u retired %u "
-                "resets %u code writes %u, interpreted %u | gpu frames %u build %u draw %u, 2D waits 3D %u\n", label,
+                "resets %u evicts %u code writes %u, interpreted %u | gpu frames %u build %u draw %u, 2D waits 3D %u\n", label,
                 r.wall / n, t[EP_DISPLAY] / n, (t[EP_ARM9] + t[EP_BOTH] - t[EP_BOTH_ARM7]) / n,
                 (t[EP_ARM7] + t[EP_BOTH_ARM7]) / n, t[EP_TASKS] / n, t[EP_COMPILE] / n, t[EP_GEOM] / n, t[EP_SPU] / n,
                 t[EP_WAIT2D] / n, t[EP_JOIN2D_A] / n, t[EP_JOIN2D_B] / n, t[EP_JOIN3D] / n, t[EP_FRAMECOPY] / n,
-                t[EP_HIRES] / n, c[EC_JIT_COMPILED] / n, c[EC_JIT_RETIRED] / n, c[EC_JIT_RESETS], c[EC_JIT_WRITES] / n,
+                t[EP_HIRES] / n, c[EC_JIT_COMPILED] / n, c[EC_JIT_RETIRED] / n, c[EC_JIT_RESETS], c[EC_JIT_EVICTS], c[EC_JIT_WRITES] / n,
                 c[EC_INTERP9] / n, r.gpuFrames, r.gpuBuild / n, r.gpuDraw / n, r.wait3D / n);
         };
         static uint32_t lastRecord = 0;

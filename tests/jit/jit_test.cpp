@@ -749,11 +749,10 @@ static void finishBlocks(int cpu) {
         std::vector<JitBlock*> blocks = jit.pages[page].blocks;
         for (JitBlock *b: blocks) jit.retire(b);
     }
-    if (!jit.unlinks.empty()) jit.applyUnlinks();
-    for (JitBlock *b: jit.graveyard) delete b;
-    jit.graveyard.clear();
+    jit.emptyGraveyard();
     jit.pendingLinks.clear();
     jit.codePtr = jit.codeStart;
+    jit.codeChunk = 0;
     jit.codeChanged = 0;
     for (int i = 0; i < pages; i++) {
         int page = jit.pageIndex(ram + (WINDOW & 0x3FFFFF) + (i << 12));

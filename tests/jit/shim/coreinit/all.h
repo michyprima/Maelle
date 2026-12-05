@@ -31,5 +31,6 @@ inline uint32_t OSGetCodegenCore(){return 1;} inline uint32_t OSGetCodegenMode()
 #define __os_snprintf snprintf // wut's, for the OS's own logging
 inline void OSGetCodegenVirtAddrRange(void**a,uint32_t*s){*a=(void*)GUEST_CODEGEN;*s=GUEST_CODEGEN_SIZE;}
 #else
-inline void OSGetCodegenVirtAddrRange(void**a,uint32_t*s){static void*b=malloc(0x2000000);*a=b;*s=0x2000000;}
+// JIT_CODEGEN_SIZE gives the JITs less of it, so runs fill it and its chunks get reused and emptied often
+inline void OSGetCodegenVirtAddrRange(void**a,uint32_t*s){static void*b=malloc(0x2000000);*a=b;const char*e=getenv("JIT_CODEGEN_SIZE");*s=e?(uint32_t)strtoul(e,nullptr,0):0x2000000;}
 #endif

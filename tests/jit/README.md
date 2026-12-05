@@ -138,6 +138,12 @@ It builds in `$TMPDIR/maelle-jit-test-game`, and leaves each run's output in a `
 `JIT_TEST_GAME_BUILD` to use another folder, and `JIT_TEST_CFLAGS` to build with more flags, like
 `-fsanitize=address,undefined -g`.
 
+Set `JIT_CODEGEN_SIZE` to give the JITs a smaller codegen area than the console's 32MB, like `0x200000`, so a game fills it
+within seconds: generated code then goes into chunks of the area freed by retired blocks, and chunks still holding blocks are
+emptied to make room, all the time, which a normal run only reaches after many minutes. The ARM9 gets three quarters of it.
+Planted bugs 115 and 116 break how chunks are shared, and are caught this way, with `interp native` on Pokémon Black 2 walking
+in and out of a building or Mario Kart DS with `press=40`; `mutate.sh` doesn't run them.
+
 ### As the console builds it
 
 The other ways build the core with the Mac's compiler, and only generated code runs as PowerPC. The `gcc-` modes build

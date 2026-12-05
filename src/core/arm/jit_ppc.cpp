@@ -251,6 +251,10 @@ void Jit::initCodegen() {
         void *area = nullptr;
         OSGetCodegenVirtAddrRange(&area, &sharedSize);
         sharedArea = (uint8_t*)area;
+#ifdef JIT_CODEGEN_LIMIT
+        // Test builds can use less of the area, so it fills within minutes and chunks are reused and emptied all the time
+        if (sharedSize > JIT_CODEGEN_LIMIT) sharedSize = JIT_CODEGEN_LIMIT;
+#endif
     }
     JLOG("init: core %u, codegen core %X, area %p size %X, owner %p, mode %X, sec %X", OSGetCoreId(),
         OSGetCodegenCore(), sharedArea, sharedSize, codeOwners[arm7], OSGetCodegenMode(), OSGetSecCodeGenMode());
@@ -324,6 +328,8 @@ void Jit::initCodegen() {
     emitStubs(e);
     codeStart = (uint8_t*)e.here();
     codePtr = codeStart;
+    codeChunk = 0;
+    chunks.assign((codeEnd - codeStart + CHUNK_SIZE - 1) / CHUNK_SIZE, std::vector<JitBlock*>());
     finishCode(codeArea, codePtr - codeArea, std::vector<uint32_t*>());
 #if defined(PROFILE_EMU) && defined(HEARTBEAT)
     traceStubs();
@@ -1122,6 +1128,7 @@ void Jit::freeCodegen() {
     if (codeOwners[arm7] != this) return;
     codeOwners[arm7] = nullptr;
     codeArea = codeStart = codePtr = codeEnd = nullptr;
+    chunks.clear();
 }
 
 void Jit::patchJump(uint32_t *site, void *target) {
@@ -1169,9 +1176,29 @@ void Jit::finishCode(uint8_t *start, size_t size, const std::vector<uint32_t*> &
 #endif
 }
 
+// The most host code a block can take, for the most instructions there can be
+static const size_t MAX_BLOCK_SIZE = 64 * MAX_INSTR_WORDS * 4 + 16 + FETCH_SIZE;
+
 bool Jit::codeFull() {
-    // Check if a block of the largest size might not fit in the codegen area
-    return codeArea && codeEnd - codePtr < 64 * MAX_INSTR_WORDS * 4 + 16;
+    // Check if a block of the largest size might not fit in the chunk being generated into, with no free chunk to move to
+    if (!codeArea || codePtr + MAX_BLOCK_SIZE <= chunkEnd(codeChunk)) return false;
+    for (int i = 0; i < int(chunks.size()); i++)
+        if (i != codeChunk && chunks[i].empty() && chunkEnd(i) - chunkStart(i) >= ptrdiff_t(MAX_BLOCK_SIZE)) return false;
+    return true;
+}
+
+bool Jit::reserve(size_t size) {
+    // Make sure there's room for code of a size, moving to a chunk with no blocks left if the one being generated into
+    // is full; routines for lists of registers are only shared within a chunk, so they go with its blocks
+    if (codePtr + size <= chunkEnd(codeChunk)) return true;
+    for (int i = 0; i < int(chunks.size()); i++) {
+        if (i == codeChunk || !chunks[i].empty() || chunkEnd(i) - chunkStart(i) < ptrdiff_t(size)) continue;
+        codeChunk = i;
+        codePtr = chunkStart(i);
+        listStubs.clear();
+        return true;
+    }
+    return false;
 }
 
 void Jit::readReg(PpcEmitter &e, int rt, int reg, uint32_t pc) {
@@ -2658,7 +2685,7 @@ void *Jit::generate(JitBlock *block) {
 
     // Make sure there's room for the block, starting over if the area is full
     size_t maxSize = block->instrs.size() * MAX_INSTR_WORDS * 4 + 16 + FETCH_SIZE;
-    if (codePtr + maxSize > codeEnd) return nullptr;
+    if (!reserve(maxSize)) return nullptr;
     // The codegen area can only be touched from its core; blocks use the portable executor otherwise
     JS_START(writableStart);
     if (OSGetCoreId() != codeCore || !OSSwitchSecCodeGenMode(CODEGEN_RW_)) return nullptr;
@@ -2750,7 +2777,7 @@ static const size_t ENTRY_SIZE = 144;
 
 void *Jit::generateEntry(JitBlock *block, JitBlock *host, size_t index) {
     // Generate a small entry point into the middle of another block's code, instead of compiling it again
-    if (!codeArea || !host->code || index >= host->entries.size() || codePtr + ENTRY_SIZE > codeEnd) return nullptr;
+    if (!codeArea || !host->code || index >= host->entries.size()) return nullptr;
 
     // The second half of a call that follows its first half there relies on having come from it, so it gets code of its own
     if (thumbCallPair(host, index, arm7)) return nullptr;
@@ -2759,7 +2786,7 @@ void *Jit::generateEntry(JitBlock *block, JitBlock *host, size_t index) {
     // over more lines than fit here is rare, and gets code of its own instead
     uint32_t address;
     int lines = fetchLines(host, index, true, address);
-    if (lines > 2) return nullptr;
+    if (lines > 2 || !reserve(ENTRY_SIZE)) return nullptr;
     JS_START(writableStart);
     if (OSGetCoreId() != codeCore || !OSSwitchSecCodeGenMode(CODEGEN_RW_)) return nullptr;
     JS_ADD(JS_SWITCH_RW, writableStart);

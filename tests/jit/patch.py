@@ -239,12 +239,19 @@ GAME_MUTATIONS = [
     ('memory/memory.cpp', '        if (uint8_t *mapping = *(uint8_t *volatile*)&mappings[m])\n            value |= readLsb<T>(&mapping[address]);', '        value |= readLsb<T>(&mappings[m][address]);'), # game 112: a VRAM read follows a missing pointer, for vramstress
     ('io/spu.cpp', 'adpcmDiffs[index][data] = (data & 8) ? diff : -diff;', 'adpcmDiffs[index][data] = (data & 8) ? -diff : diff;'), # game 113: ADPCM has its sign backwards, for audio; generated code and the interpreter share it, so compare with a run without it
     ('io/spu.cpp', 'float fraction = ringPosition - index;', 'float fraction = 0;'), # game 114: the ring's output doesn't interpolate, for ring; compare with a run without it too
+    ('arm/jit_ppc.cpp', '        codePtr = chunkStart(i);\n        listStubs.clear();\n', '        codePtr = chunkStart(i);\n'), # game 115: routines for lists are shared across chunks, which are reused under them; run with JIT_CODEGEN_SIZE=0x200000
+    ('arm/jit.cpp', '        entry->entryHost = nullptr;\n        retire(entry);\n', '        entry->entryHost = nullptr;\n'), # game 116: entry points stay when the block they jump into goes, so its chunk is reused under them; same size
 ]
 if plant:
     text = open(path).read()
 if mutation > len(MUTATIONS) + len(INTERPRETER_MUTATIONS):
     file, old, new = GAME_MUTATIONS[mutation - len(MUTATIONS) - len(INTERPRETER_MUTATIONS) - 1]
-    change(file, (old, new))
+    # jit_ppc.cpp is held here and written last, so its bugs go in the text, or the write would undo them
+    if file == 'arm/jit_ppc.cpp':
+        assert old in text, old
+        text = text.replace(old, new)
+    else:
+        change(file, (old, new))
 elif mutation > len(MUTATIONS):
     file, old, new = INTERPRETER_MUTATIONS[mutation - len(MUTATIONS) - 1]
     change(file, (old, new))

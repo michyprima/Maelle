@@ -149,6 +149,8 @@ void Jit::reset() {
     clearCache();
     codeChanged = 1;
     codePtr = codeStart;
+    codeChunk = 0;
+    listStubs.clear();
 
     // Map the pages that were unmapped for having code, which the other CPU's code might still keep unmapped
     if (codePages) {
@@ -307,6 +309,8 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
             block->instrs.assign(other->instrs.begin() + skip, other->instrs.end());
             block->end = other->end;
             block->code = code;
+            block->entryHost = other;
+            other->entryBlocks.push_back(block);
             linkEntry(block);
             break;
         }
@@ -382,12 +386,15 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
     // Generate host code for the block if a backend is available
     JS_START(generateStart);
     if (!block->code) block->code = generate(block);
+    if (block->code) joinChunk(block);
     JS_ADD(JS_GENERATE, generateStart);
     return block;
 }
 
 void Jit::retire(JitBlock *block) {
     // Remove a block from the lookup table and its page, and delete it once it's not running
+    if (block->retired) return;
+    block->retired = true;
     if (table[block->index] == block)
         table[block->index] = nullptr;
     int page = pageIndex(block->start);
@@ -432,9 +439,71 @@ void Jit::retire(JitBlock *block) {
         block->linkedPos = -1;
     }
     removeLinks(block);
+
+    // Entry points jump into the block's code, whose chunk can be used again once the block is deleted, so they go too
+    if (JitBlock *host = block->entryHost) {
+        std::vector<JitBlock*> &entries = host->entryBlocks;
+        for (size_t i = 0; i < entries.size(); i++) {
+            if (entries[i] != block) continue;
+            entries[i] = entries.back();
+            entries.pop_back();
+            break;
+        }
+        block->entryHost = nullptr;
+    }
+    while (!block->entryBlocks.empty()) {
+        JitBlock *entry = block->entryBlocks.back();
+        block->entryBlocks.pop_back();
+        entry->entryHost = nullptr;
+        retire(entry);
+    }
     codeChanged = 1;
     graveyard.push_back(block);
     EP_INC(EC_JIT_RETIRED);
+}
+
+void Jit::emptyGraveyard() {
+    // Put back jumps linked to retired blocks and delete them, once no generated code is running
+    // Their chunks can then be used again, so if the jumps couldn't be put back, the blocks wait
+    if (!unlinks.empty()) applyUnlinks();
+    if (!unlinks.empty()) return;
+    for (size_t i = 0; i < graveyard.size(); i++) {
+        leaveChunk(graveyard[i]);
+        delete graveyard[i];
+    }
+    graveyard.clear();
+}
+
+void Jit::joinChunk(JitBlock *block) {
+    // List a block with new code in the chunk being generated into
+    if (chunks.empty() || block->chunk >= 0) return;
+    block->chunk = codeChunk;
+    block->chunkPos = chunks[codeChunk].size();
+    chunks[codeChunk].push_back(block);
+}
+
+void Jit::leaveChunk(JitBlock *block) {
+    // Take a block out of its chunk's list, filling its place with the last block there
+    if (block->chunk < 0) return;
+    std::vector<JitBlock*> &list = chunks[block->chunk];
+    list[block->chunkPos] = list.back();
+    list[block->chunkPos]->chunkPos = block->chunkPos;
+    list.pop_back();
+    block->chunk = block->chunkPos = -1;
+}
+
+void Jit::evictChunk() {
+    // Drop the blocks of the chunk with the fewest, other than the one being generated into, so it can be used again
+    // Blocks still in use are compiled again as they run, which is far less than all code at once
+    int best = -1;
+    for (int i = 0; i < int(chunks.size()); i++)
+        if (i != codeChunk && (best < 0 || chunks[i].size() < chunks[best].size())) best = i;
+    if (best < 0) return;
+    EP_INC(EC_JIT_EVICTS);
+    std::vector<JitBlock*> blocks = chunks[best];
+    for (size_t i = 0; i < blocks.size(); i++)
+        retire(blocks[i]);
+    emptyGraveyard();
 }
 
 void Jit::addLinked(JitBlock *block) {
@@ -606,10 +675,7 @@ bool Jit::run(const uint32_t *limit) {
     if (arm7 && address >= 0xFE00 && address < 0x10000) return false;
 
     // Put back unlinked jumps and delete blocks that were invalidated, now that none are running
-    if (!unlinks.empty()) applyUnlinks();
-    for (size_t i = 0; i < graveyard.size(); i++)
-        delete graveyard[i];
-    graveyard.clear();
+    emptyGraveyard();
 
     // Set up code generation the first time it's possible, since it only works from one CPU core
     // This happens here so it's done by the thread that runs the emulator
@@ -629,9 +695,7 @@ bool Jit::run(const uint32_t *limit) {
     bool fullSpeed = arm7 && core->interpreter[1].fullSpeedWram;
     if (bool(Settings::fastTiming) != codeFast || nextHalfCycles != halfCycles || fullSpeed != codeFullSpeed) {
         reset();
-        for (size_t i = 0; i < graveyard.size(); i++)
-            delete graveyard[i];
-        graveyard.clear();
+        emptyGraveyard();
         codeFast = Settings::fastTiming;
         halfCycles = nextHalfCycles;
         codeFullSpeed = fullSpeed;
@@ -651,14 +715,16 @@ bool Jit::run(const uint32_t *limit) {
     }
 
     // Look up the block, compiling it if it's missing or was compiled for another address or mode
-    // If generated code is close to filling its area, start over to make room
+    // If generated code is close to filling its area, empty the chunk of it with the fewest blocks to make room, or
+    // start over if that didn't work
     JitBlock *block = table[index];
     if (!block || block->address != address || block->thumb != thumb) {
         if (codeFull()) {
-            reset();
-            for (size_t i = 0; i < graveyard.size(); i++)
-                delete graveyard[i];
-            graveyard.clear();
+            evictChunk();
+            if (codeFull()) {
+                reset();
+                emptyGraveyard();
+            }
         }
         EP_START(comp);
 #if defined(PROFILE_EMU) && defined(HEARTBEAT)
