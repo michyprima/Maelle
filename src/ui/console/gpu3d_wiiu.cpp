@@ -2262,7 +2262,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     // Debug builds also draw dumped frames in software, before marking any scanline done so the frame can't change
     std::vector<uint32_t> software;
     if (frameCount % 15 == 0) {
-        software.resize(256 * 192);
+        software.resize(width * height);
         renderer->softwareFrame(software.data());
     }
 #endif
@@ -2327,7 +2327,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     // and save the textures as the GPU has them
     if (frameCount % 15 == 0) {
         std::vector<uint32_t> image((uint32_t*)colorBuffer.surface.image,
-            (uint32_t*)colorBuffer.surface.image + colorBuffer.surface.pitch * 192);
+            (uint32_t*)colorBuffer.surface.image + colorBuffer.surface.pitch * height);
         std::vector<GpuVertex> original(vertices, vertices + count);
         for (size_t k = 0; k < dumpMap.size(); k += 2) {
             uint32_t end = (k + 2 < dumpMap.size()) ? dumpMap[k + 3] : count;
@@ -2347,8 +2347,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetContextState(state);
             GX2SetColorBuffer(&colorBuffer, GX2_RENDER_TARGET_0);
             GX2SetDepthBuffer(&depthBuffer);
-            GX2SetViewport(0, 0, 256, 192, 0, 1);
-            GX2SetScissor(0, 0, 256, 192);
+            GX2SetViewport(0, 0, width, height, 0, 1);
+            GX2SetScissor(0, 0, width, height);
             GX2SetRasterizerClipControlHalfZ(TRUE, FALSE, TRUE);
             GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
             GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_GREATER, 0.0f);
@@ -2376,20 +2376,21 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
         {
             std::lock_guard<FileLock> fileGuard(fileLock());
             if (FILE *file = fopen(path.c_str(), "wb")) {
-                uint32_t header[] = { 0x47444D54, frameCount, count, (uint32_t)draws.size(), wBuffer, (uint32_t)dumpMap.size() / 2,
-                    colorBuffer.surface.pitch, (uint32_t)sizeof(GpuDraw) };
+                // Whole frames are saved, at twice the size with high-res 3D
+                uint32_t header[] = { 0x47444D32, frameCount, count, (uint32_t)draws.size(), wBuffer, (uint32_t)dumpMap.size() / 2,
+                    colorBuffer.surface.pitch, (uint32_t)sizeof(GpuDraw), (uint32_t)width, (uint32_t)height };
                 fwrite(header, sizeof(header), 1, file);
                 fwrite(draws.data(), sizeof(GpuDraw), draws.size(), file);
                 fwrite(dumpMap.data(), 4, dumpMap.size(), file);
                 fwrite(original.data(), sizeof(GpuVertex), count, file);
                 fwrite(image.data(), 4, image.size(), file);
-                fwrite(colorBuffer.surface.image, 4, colorBuffer.surface.pitch * 192, file);
+                fwrite(colorBuffer.surface.image, 4, colorBuffer.surface.pitch * height, file);
                 fwrite(software.data(), 4, software.size(), file);
                 fwrite(&disp3DCnt, 2, 1, file);
                 fwrite(&disp3DCnt, 2, 1, file);
-                for (int y = 0; y < 192; y++)
-                    fwrite((uint32_t*)packedBuffer.surface.image + y * packedBuffer.surface.pitch, 4, 256, file);
-                fwrite(attribBuffer.surface.image, 8, attribBuffer.surface.pitch * 192, file);
+                for (int y = 0; y < height; y++)
+                    fwrite((uint32_t*)packedBuffer.surface.image + y * packedBuffer.surface.pitch, 4, width, file);
+                fwrite(attribBuffer.surface.image, 8, attribBuffer.surface.pitch * height, file);
                 for (auto &entry : textures) {
                     GX2Texture *texture = entry.second.texture;
                     if (!texture || entry.second.frame != frameCount) continue;

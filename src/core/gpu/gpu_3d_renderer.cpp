@@ -469,15 +469,17 @@ void Gpu3DRenderer::drawScanline(int line) {
 
 #ifdef GPU_DUMP
 void Gpu3DRenderer::softwareFrame(uint32_t *out) {
-    // Draw the current frame in software for debug builds to compare with a hardware renderer
+    // Draw the current frame in software for debug builds to compare with a hardware renderer, at twice the size with
+    // high-res 3D
     if (!allocBuffers()) return;
-    for (int i = 0; i < 192; i++) {
+    int height = 192 << resShift, width = 256 << resShift;
+    for (int i = 0; i < height; i++) {
         drawScanline1(i);
         if (i > 0) finishScanline(i - 1);
     }
-    finishScanline(191);
-    for (int y = 0; y < 192; y++)
-        memcpy(&out[y * 256], &framebuffer[0][y * 256 * 2], 256 * sizeof(uint32_t));
+    finishScanline(height - 1);
+    for (int y = 0; y < height; y++)
+        memcpy(&out[y * width], &framebuffer[0][y * 256 * 2], width * sizeof(uint32_t));
 }
 #endif
 
