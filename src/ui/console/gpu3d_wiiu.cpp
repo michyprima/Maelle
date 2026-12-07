@@ -2776,6 +2776,26 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 }
                 fclose(file);
             }
+            // The frame's polygons as the core made them, beside it, to replay the DS's rules for them: the count, then
+            // for each its index, size, crossed flag, W shift, texture size, format and flags (repeat S and T, flip S
+            // and T, W-buffer), and its vertices' x, y, z, w, s, t and color, all as big-endian words
+            std::string polyPath = Settings::basePath + "/gpupoly" + std::to_string((frameCount / 15) % 20) + ".bin";
+            if (FILE *file = fopen(polyPath.c_str(), "wb")) {
+                std::vector<uint32_t> words = { (uint32_t)polygonCount };
+                for (int i = 0; i < polygonCount; i++) {
+                    _Polygon &p = polygons[i];
+                    uint32_t flags = p.repeatS | (p.repeatT << 1) | (p.flipS << 2) | (p.flipT << 3) | (p.wBuffer << 4);
+                    words.insert(words.end(), { (uint32_t)i, p.size, p.crossed, (uint32_t)(int32_t)p.wShift, p.sizeS,
+                        p.sizeT, p.textureFmt, flags });
+                    for (int k = 0; k < p.size; k++) {
+                        Vertex &v = verts[p.vertices + k];
+                        words.insert(words.end(), { (uint32_t)v.x, (uint32_t)v.y, (uint32_t)v.z, (uint32_t)v.w,
+                            (uint32_t)(int32_t)v.s, (uint32_t)(int32_t)v.t, v.color });
+                    }
+                }
+                fwrite(words.data(), 4, words.size(), file);
+                fclose(file);
+            }
         }
     }
 #endif
