@@ -2355,8 +2355,24 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 NO_CHANNELS, NO_CHANNELS);
             GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, QUAD, 1);
             GX2SetStencilMask(0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
+            // Only edges in front of what was drawn mark pixels: a crack shows what's behind the polygons around it,
+            // while a pixel drawn by a polygon whose own edge passes there, like the background through a hole in a
+            // texture, isn't one. Edges are moved a little farther than they are, by less than the fill below needs a
+            // gap to be, so an edge over its own polygon fails: Z by 1/1024 of its range, and W-buffer depths, which are
+            // the nearest W over W, by 1/16 of themselves. The viewport maps depths like OpenGL, the 0 to 1 range to
+            // the middle of its near and far plus or minus half their difference, so the usual 0 and 1 store depth / 2
+            // + 1/2, and these ranges add to that
+            GX2SetDepthStencilControl(TRUE, FALSE, wBuffer ? GX2_COMPARE_FUNC_GREATER : GX2_COMPARE_FUNC_LESS, TRUE,
+                FALSE, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP,
+                GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP,
+                GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
+            if (wBuffer)
+                GX2SetViewport(0, 0, width, height, 1.0f / 32, 1.0f - 1.0f / 32);
+            else
+                GX2SetViewport(0, 0, width, height, 1.0f / 2048, 1.0f + 1.0f / 2048);
             GX2SetLineWidth(2.0f);
             GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_LINES, edgeCount, GX2_INDEX_TYPE_U16, edgeIndices, 0, 1);
+            GX2SetViewport(0, 0, width, height, 0, 1);
             HB_LAP(HB_GPU_PASS_MARK_US);
 
             // Fill the marked pixels that are cracks from a neighbor, in both the colors and the attributes, so edge
