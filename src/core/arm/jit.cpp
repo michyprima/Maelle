@@ -806,7 +806,11 @@ bool Jit::pollsGxStat(JitBlock *block, size_t index) {
     // Check if a block's instructions from an index are a loop that only reads a register and tests it until it changes,
     // like games waiting on GXSTAT for the geometry engine to finish: LDR Rd,[Rn,#imm], then TST/TEQ/CMP/CMN Rd,#imm,
     // then a conditional branch back to the load; the block can go on with what runs after the loop
-    if (arm7 || block->thumb || half(block) || testing || block->instrs.size() < index + 3) return false;
+    // At 133MHz, or a title's ARM9 at full speed, cycles count half, which with fast timing only rounds each check's
+    // down; exact timing keeps an odd half for the next instruction, and is left out, as is code in the instruction TCM
+    bool itcm = core->interpreter[0].fullSpeedItcm && Interpreter::itcm(block->address);
+    if (arm7 || block->thumb || itcm || (halfCycles && !codeFast) || testing || block->instrs.size() < index + 3)
+        return false;
     uint32_t load = block->instrs[index].opcode, test = block->instrs[index + 1].opcode, branch = block->instrs[index + 2].opcode;
     uint32_t rd = (load >> 12) & 0xF, rn = (load >> 16) & 0xF;
     if ((load & 0xFF700000) != 0xE5100000 || rd == rn || rd == 15 || rn == 15) return false;
@@ -824,14 +828,16 @@ uint32_t Jit::skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t c
     // runs, so it stops in the same place
     Interpreter &arm = core->interpreter[0];
     uint32_t offset = load & 0xFFF;
-    if (*arm.registers[(load >> 16) & 0xF] + ((load & BIT(23)) ? offset : -offset) != 0x4000600 || halfCycles) return 0;
+    if (*arm.registers[(load >> 16) & 0xF] + ((load & BIT(23)) ? offset : -offset) != 0x4000600) return 0;
 
     // Run the load and the test the interpreter's way, which is what each time around leaves
     uint32_t *rd = arm.registers[(load >> 12) & 0xF];
     uint32_t value = *rd, cpsr = arm.cpsr;
     uint32_t loop = (arm.*Interpreter::armInstrs[((load >> 16) & 0xFF0) | ((load >> 4) & 0xF)])(load);
     loop += (arm.*Interpreter::armInstrs[((test >> 16) & 0xFF0) | ((test >> 4) & 0xF)])(test) + 3;
-    if (Interpreter::condition[((branch >> 24) & 0xF0) | (arm.cpsr >> 28)] && next > cycles && next - 1 - cycles >= loop)
+    if (halfCycles) // The time around is one check, whose cycles count like the post-instruction stubs count them
+        loop = core->memory.arm9Cost ? (loop * core->memory.arm9Cost + 128) >> 8 : loop >> 1;
+    if (loop && Interpreter::condition[((branch >> 24) & 0xF0) | (arm.cpsr >> 28)] && next > cycles && next - 1 - cycles >= loop)
         return (next - 1 - cycles) / loop * loop;
 
     // Otherwise leave it all for the loop to do
