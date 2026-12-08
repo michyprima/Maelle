@@ -2644,7 +2644,7 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
 }
 
 void Jit::emitPollSkip(PpcEmitter &e, JitBlock *block, size_t index) {
-    // A loop that waits on GXSTAT skips ahead each time it starts, after the check that its own jump back skips
+    // A loop that waits on GXSTAT or ROMCTRL skips ahead each time it starts, after the check that its own jump back skips
     if (!pollsGxStat(block, index)) return;
     e.stw(R_CYCLES, 0, R_GLOBAL);
     e.loadConst(3, (uint32_t)(uintptr_t)this);
@@ -2653,6 +2653,7 @@ void Jit::emitPollSkip(PpcEmitter &e, JitBlock *block, size_t index) {
     e.loadConst(6, block->instrs[index + 2].opcode);
     e.mr(7, R_CYCLES);
     e.mr(8, R_NEXT);
+    e.loadConst(9, block->address + index * 4);
     e.call((void*)&Jit::skipPollCall);
     e.add(R_CYCLES, R_CYCLES, 3);
 }

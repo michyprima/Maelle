@@ -289,8 +289,10 @@ private:
     int interleave(const uint32_t *limit);
     static int interleaveCall(Jit *jit, const uint32_t *limit);
     bool pollsGxStat(JitBlock *block, size_t index);
-    uint32_t skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next);
-    static uint32_t skipPollCall(Jit *jit, uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next);
+    bool pollsAround(uint32_t address, uint32_t load, uint32_t branch, uint32_t &test2, uint32_t &branch2);
+    uint32_t skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next, uint32_t address);
+    static uint32_t skipPollCall(Jit *jit, uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next,
+        uint32_t address);
     uint32_t sendsWords(JitBlock *block, size_t index);
     uint32_t refreshNext(const uint32_t *limit);
     int sendWords(uint32_t address, uint32_t regs, const uint32_t *limit, uint32_t cycles, uint32_t next);

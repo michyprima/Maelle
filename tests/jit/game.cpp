@@ -365,7 +365,8 @@ static void hookCall(uc_engine *uc, uint64_t address, uint32_t, void *user) {
         result = en.jit->interleave(en.limit);
     }
     else if (address == FAKE_POLL) {
-        result = en.jit->skipPoll(r4, r5, reg(uc, UC_PPC_REG_6), reg(uc, UC_PPC_REG_7), reg(uc, UC_PPC_REG_8));
+        result = en.jit->skipPoll(r4, r5, reg(uc, UC_PPC_REG_6), reg(uc, UC_PPC_REG_7), reg(uc, UC_PPC_REG_8),
+            reg(uc, UC_PPC_REG_9));
     }
     else if (address == FAKE_SEND) {
         if (reg(uc, UC_PPC_REG_6) != LIMIT) fatal("send loop called without the limit: %08X", reg(uc, UC_PPC_REG_6));

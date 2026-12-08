@@ -32,6 +32,12 @@ if 'addrRestoreCpsr' not in open(root + '/arm/jit.h').read():
         '    static void restoreCpsrCall(Interpreter *arm, uint32_t before) {}\n    uint32_t modeBanks[32][4] = {};\n'))
 if 'addrGxStat' not in open(root + '/arm/jit.h').read():
     edit('arm/jit.h', ('    uint32_t addrDtcmReg = 0,', '    int offIme = 0;\n    uint32_t addrGxStat = 0;\n    uint32_t addrDtcmReg = 0,'))
+# Cores before ROMCTRL waits were skipped don't take the loop's address, which this harness passes on
+if 'uint32_t next, uint32_t address)' not in open(root + '/arm/jit.h').read():
+    edit('arm/jit.h', ('    uint32_t skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next);\n',
+        '    uint32_t skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next);\n'
+        '    uint32_t skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next, uint32_t) {\n'
+        '        return skipPoll(load, test, branch, cycles, next); }\n'))
 # and they don't count the time the ARM9's code cache takes
 if 'addrCodeLines' not in open(root + '/arm/jit.h').read():
     edit('arm/jit.h', ('    uint32_t addrDtcmReg = 0,', '    uint32_t addrCp15 = 0, addrCodeLines = 0, addrCodeMiss = 0;\n    uint32_t addrDtcmReg = 0,'))

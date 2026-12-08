@@ -183,6 +183,7 @@ public:
     void wordReady(bool cpu);
     void flushWord();
     bool burstReady() { return burstDone && (romCtrl[1] & BIT(23)); }
+    bool wordNoted(uint32_t &time) { time = wordTime; return wordWaiting; } // The ARM9's next word, if only noted
     void resetCycles();
 
     uint32_t getChipId() { return chipId; }

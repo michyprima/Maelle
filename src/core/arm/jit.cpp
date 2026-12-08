@@ -805,7 +805,11 @@ bool Jit::half(const JitBlock *block) {
 bool Jit::pollsGxStat(JitBlock *block, size_t index) {
     // Check if a block's instructions from an index are a loop that only reads a register and tests it until it changes,
     // like games waiting on GXSTAT for the geometry engine to finish: LDR Rd,[Rn,#imm], then TST/TEQ/CMP/CMN Rd,#imm,
-    // then a conditional branch back to the load; the block can go on with what runs after the loop
+    // then a conditional branch back to the load; the block can go on with what runs after the loop. The branch can
+    // also go forward to a second test of the same register and a branch back, as in the SDK's card reads, which wait
+    // on ROMCTRL with the word ready bit skipping the part that takes the word, see pollsAround; that's only for an ARM9
+    // counting half cycles, which spins there long enough for skipping to pay, since the cartridge then waits its gaps
+    // too, while at the DS's own speed the next word is mostly too close and the call each time around costs more
     // At 133MHz, or a title's ARM9 at full speed, cycles count half, which with fast timing only rounds each check's
     // down; exact timing keeps an odd half for the next instruction, and is left out, as is code in the instruction TCM
     bool itcm = core->interpreter[0].fullSpeedItcm && Interpreter::itcm(block->address);
@@ -816,29 +820,66 @@ bool Jit::pollsGxStat(JitBlock *block, size_t index) {
     if ((load & 0xFF700000) != 0xE5100000 || rd == rn || rd == 15 || rn == 15) return false;
     if ((test & 0xFF90F000) != 0xE3100000 || ((test >> 16) & 0xF) != rd) return false;
     if ((branch & 0x0F000000) != 0x0A000000 || (branch >> 28) >= 0xE) return false;
-    uint32_t address = block->address + index * 4;
-    return address + 16 + ((int32_t)(branch << 8) >> 6) == address;
+    uint32_t address = block->address + index * 4, test2, branch2;
+    if (address + 16 + ((int32_t)(branch << 8) >> 6) == address) return true;
+    return halfCycles && pollsAround(address, load, branch, test2, branch2);
 }
 
-uint32_t Jit::skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next) {
+bool Jit::pollsAround(uint32_t address, uint32_t load, uint32_t branch, uint32_t &test2, uint32_t &branch2) {
+    // Check if a poll whose load is at an address has its branch go forward over a few instructions to a second test of
+    // the loaded register and a conditional branch back to the load, and give those two; they're read from memory, since
+    // they can be in another block, and checked again each time the loop is skipped, in case the code changed
+    uint32_t target = address + 16 + ((int32_t)(branch << 8) >> 6);
+    if (target <= address + 12 || target > address + 0x40) return false;
+    test2 = core->memory.read<uint32_t>(false, target);
+    branch2 = core->memory.read<uint32_t>(false, target + 4);
+    if ((test2 & 0xFF90F000) != 0xE3100000 || ((test2 >> 16) & 0xF) != ((load >> 12) & 0xF) || (test2 >> 28) != 0xE)
+        return false;
+    if ((branch2 & 0x0F000000) != 0x0A000000 || (branch2 >> 28) >= 0xE) return false;
+    return target + 12 + ((int32_t)(branch2 << 8) >> 6) == address;
+}
+
+uint32_t Jit::skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next, uint32_t address) {
     // Called at the start of a loop that pollsGxStat found, with the global cycles and when something else has to run
     // GXSTAT only changes when a task runs, or when the CPU writes, which the loop doesn't, so while the loop waits on
     // it, every time around reads the same value and leaves the same register and flags; skip as many times around as
     // finish before something else has to run, and return their cycles. The time around that reaches that point still
-    // runs, so it stops in the same place
+    // runs, so it stops in the same place. ROMCTRL is the same, except that the ARM9's next word can be ready without a
+    // task, at a time the cartridge notes, so the times around skipped also have to read before that
     Interpreter &arm = core->interpreter[0];
     uint32_t offset = load & 0xFFF;
-    if (*arm.registers[(load >> 16) & 0xF] + ((load & BIT(23)) ? offset : -offset) != 0x4000600) return 0;
+    uint32_t reg = *arm.registers[(load >> 16) & 0xF] + ((load & BIT(23)) ? offset : -offset);
+    if (reg != 0x4000600 && reg != 0x40001A4) return 0;
+    uint32_t test2 = 0, branch2 = 0;
+    bool around = (address + 16 + ((int32_t)(branch << 8) >> 6) != address);
+    if (around && !pollsAround(address, load, branch, test2, branch2)) return 0;
+    uint32_t limit = next, word;
+    if (reg == 0x40001A4 && core->cartridgeNds.wordNoted(word)) {
+        if (int32_t(word - cycles) <= 0) return 0;
+        if (int32_t(word - cycles) < int32_t(next - cycles)) limit = word;
+    }
 
-    // Run the load and the test the interpreter's way, which is what each time around leaves
+    // Run the load and the tests the interpreter's way, which is what each time around leaves; going around the
+    // second way, the first branch skips to the second test, and the times around are two checks, one for each block
     uint32_t *rd = arm.registers[(load >> 12) & 0xF];
     uint32_t value = *rd, cpsr = arm.cpsr;
-    uint32_t loop = (arm.*Interpreter::armInstrs[((load >> 16) & 0xFF0) | ((load >> 4) & 0xF)])(load);
-    loop += (arm.*Interpreter::armInstrs[((test >> 16) & 0xFF0) | ((test >> 4) & 0xF)])(test) + 3;
-    if (halfCycles) // The time around is one check, whose cycles count like the post-instruction stubs count them
-        loop = core->memory.arm9Cost ? (loop * core->memory.arm9Cost + 128) >> 8 : loop >> 1;
-    if (loop && Interpreter::condition[((branch >> 24) & 0xF0) | (arm.cpsr >> 28)] && next > cycles && next - 1 - cycles >= loop)
-        return (next - 1 - cycles) / loop * loop;
+    auto run = [&](uint32_t op) { return (arm.*Interpreter::armInstrs[((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)])(op); };
+    auto scale = [&](uint32_t c) {
+        if (!halfCycles) return c; // Each check's cycles count like the post-instruction stubs count them
+        return core->memory.arm9Cost ? (c * core->memory.arm9Cost + 128) >> 8 : c >> 1;
+    };
+    uint32_t loop = run(load);
+    loop += run(test) + 3;
+    bool loops = Interpreter::condition[((branch >> 24) & 0xF0) | (arm.cpsr >> 28)];
+    if (around && loops) {
+        loop = scale(loop) + scale(run(test2) + 3);
+        loops = Interpreter::condition[((branch2 >> 24) & 0xF0) | (arm.cpsr >> 28)];
+    }
+    else {
+        loop = scale(loop);
+    }
+    if (loop && loops && limit - cycles <= next - cycles && limit > cycles && limit - 1 - cycles >= loop)
+        return (limit - 1 - cycles) / loop * loop;
 
     // Otherwise leave it all for the loop to do
     *rd = value;
@@ -846,9 +887,10 @@ uint32_t Jit::skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t c
     return 0;
 }
 
-uint32_t Jit::skipPollCall(Jit *jit, uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next) {
+uint32_t Jit::skipPollCall(Jit *jit, uint32_t load, uint32_t test, uint32_t branch, uint32_t cycles, uint32_t next,
+        uint32_t address) {
     // Entry point for generated code
-    return jit->skipPoll(load, test, branch, cycles, next);
+    return jit->skipPoll(load, test, branch, cycles, next, address);
 }
 
 uint32_t Jit::sendsWords(JitBlock *block, size_t index) {
