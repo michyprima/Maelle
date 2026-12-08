@@ -2884,9 +2884,42 @@ void Memory::writeExMemCnt(uint16_t mask, uint16_t value) {
 
     // Map the GBA slot for the CPU that has it now; the other one reads zeros from it
     if ((old ^ exMemCnt) & BIT(7)) {
-        updateMap9(0x8000000, 0xB000000);
-        updateMap7(0x8000000, 0xB000000);
+        if (core->gbaMode) {
+            updateMap9(0x8000000, 0xB000000);
+            updateMap7(0x8000000, 0xB000000);
+        }
+        else {
+            remapSlot2();
+        }
     }
+}
+
+void Memory::remapSlot2() {
+    // Point the GBA slot's pages in all the maps at what updateMap9 and updateMap7 would for NDS mode, with less work;
+    // the DS firmware hands the slot between the CPUs many times a frame while a GBA cart is in, and each hand-over
+    // remapped 48MB for both CPUs. Only ROM and expansion RAM are ever mapped there, not SRAM above them, code is never
+    // compiled from the slot, so the JIT and its write protection don't need to know, and only pages under TCM need
+    // the full ARM9 update to keep the TCM on top
+    // The maps are 4MB apart, so the same page of each shares a cache set; each pass only goes through one or two of
+    // them, so they don't push each other out of the cache
+    const uint32_t first = 0x8000000 >> 12, count = 0x2000000 >> 12;
+    bool arm7 = exMemCnt & BIT(7);
+    uint8_t **read = arm7 ? readMap7 : readMap9B, **write = arm7 ? writeMap7 : writeMap9B;
+    for (uint32_t i = 0; i < count; i++)
+        write[first + i] = core->slot2.getRam((first + i) << 12);
+    for (uint32_t i = 0; i < count; i++)
+        read[first + i] = write[first + i] ? write[first + i] : core->slot2.getRom((first + i) << 12);
+    memset(&(arm7 ? readMap9B : readMap7)[first], 0, count * sizeof(uint8_t*));
+    memset(&(arm7 ? writeMap9B : writeMap7)[first], 0, count * sizeof(uint8_t*));
+    memcpy(&readMap9A[first], &readMap9B[first], count * sizeof(uint8_t*));
+    memcpy(&writeMap9A[first], &writeMap9B[first], count * sizeof(uint8_t*));
+    for (uint32_t address = first << 12; address < (first + count) << 12; address += 0x1000)
+        if (address < core->cp15.itcmSize || address - core->cp15.dtcmAddr < core->cp15.dtcmSize)
+            updateMap9(address, address + 0x1000, true);
+
+    // Update the opcode pointers in case code runs from the slot
+    core->interpreter[0].getOpcode16();
+    core->interpreter[1].getOpcode16();
 }
 
 void Memory::writeExMemStat(uint16_t mask, uint16_t value) {
