@@ -168,6 +168,7 @@ public:
     bool run(const uint32_t *limit);
 
     bool isNative() { return codeArea != nullptr; }
+    bool isRunning() { return running; }
     bool hasCode() { return codePages != 0; }
     bool isCodePage(uint8_t *host);
     bool lineHasCode(uint8_t *host);

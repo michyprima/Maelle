@@ -126,6 +126,7 @@ enum SchedTask {
     DSP_UPDATE,
     DSP_HLE_FINISH,
     ARM7_VCOUNT_WAKE,
+    ENTER_GBA_MODE,
     MAX_TASKS
 };
 

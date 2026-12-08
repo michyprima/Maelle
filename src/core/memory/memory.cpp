@@ -2902,7 +2902,12 @@ void Memory::writeHaltCnt(uint8_t value) {
     // Change the ARM7's power mode
     switch (haltCnt >> 6) {
     case 1: // GBA
-        core->enterGbaMode();
+        // Compiled code that's running would store its own program counter over the one GBA mode starts from, so
+        // switch once it has stopped, which the task being due now makes it do after this write
+        if (core->jit.isRunning() || core->jit7.isRunning())
+            core->schedule(ENTER_GBA_MODE, 0);
+        else
+            core->enterGbaMode();
         break;
 
     case 2: // Halt
