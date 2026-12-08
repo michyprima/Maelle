@@ -51,7 +51,8 @@ if [[ " $modes " == *" gcc-"* ]]; then "$here/guest/build.sh" "$gcc" "$uni" "$mu
 # Build from a changed copy of the core, only compiling what's different
 rm -rf "$build/new"; mkdir -p "$build/new"; cp -R "$here/../../src/core/" "$build/new/"
 python3 -I "$here/patch.py" "$build/new" "$mutation" game
-if rsync -rci --delete "$build/new/" "$build/src/" | grep -q '\.h$'; then rm -f "$build"/obj/*.o; fi
+# Only headers copied over or deleted count: macOS's rsync also lists unchanged files, with .f..T, without touching them
+if rsync -rci --delete "$build/new/" "$build/src/" | grep -qE '^(>f|\*deleting).*\.h$'; then rm -f "$build"/obj/*.o; fi
 # The sound reaches game.cpp through the frame log's hooks, AUDIO_CAPTURE's for each sample made and FRAME_LOG's count of
 # samples the ring ran dry for, as in the console's debug builds
 mkdir -p "$build/ui/console"; cp "$here/../../src/ui/console/frame_log.h" "$build/ui/console/"
