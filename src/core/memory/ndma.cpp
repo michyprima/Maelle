@@ -110,6 +110,14 @@ void Ndma::transferNow(uint8_t type) {
         if (shouldTransfer(i, type)) transferBlock(i);
 }
 
+uint8_t Ndma::displayEngines(uint8_t type) {
+    // Get the 2D engines whose palette or VRAM channels using a DRQ type would write, as a bit for each
+    uint8_t engines = 0;
+    for (int i = 0; i < 4; i++)
+        if (shouldTransfer(i, type)) engines |= Gpu::displayEngines(dstAddrs[i]);
+    return engines;
+}
+
 bool Ndma::transferBlock(int i) {
     // Set the destination address step; on a real DSi, the reserved setting acts as fixed
     int dstStep;

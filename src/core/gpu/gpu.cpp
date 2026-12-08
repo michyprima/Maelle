@@ -662,6 +662,23 @@ void Gpu::scanline256() {
             core->gpu2D[1].drawScanline(vCount);
         }
 
+        // In fast 2D mode, the threads draw behind the emulator, so an H-blank DMA into palette or VRAM would also change
+        // scanlines they haven't drawn yet; wait for the engines it writes to finish this scanline first
+        // Golden Sun: Dark Dawn's title screen shows a bitmap on engine B by copying each scanline to the same VRAM row
+        if (thread && fastFrame) {
+            uint8_t engines = core->dma[0].displayEngines(2) | core->ndma[0].displayEngines(0x7);
+            for (int i = 0; i < 2; i++) {
+                if (!(engines & BIT(i))) continue;
+                EP_START(wait);
+                HB_SET(HB_EMU_WAIT, 2);
+                SpinWait spin;
+                while (linesDone[i].load() <= vCount)
+                    spin.pause();
+                HB_SET(HB_EMU_WAIT, 0);
+                EP_ADD(EP_WAIT2D, wait);
+            }
+        }
+
         // Trigger H-blank DMA transfers for visible scanlines (ARM9 only)
         core->dma[0].trigger(2);
         core->ndma[0].trigger(0x7);

@@ -212,6 +212,14 @@ uint8_t Dma::armed(int mode) {
     return channels;
 }
 
+uint8_t Dma::displayEngines(int mode) {
+    // Get the 2D engines whose palette or VRAM channels set to a mode would write, as a bit for each
+    uint8_t engines = 0;
+    for (uint8_t channels = armed(mode); channels; channels &= channels - 1)
+        engines |= Gpu::displayEngines(dstAddrs[__builtin_ctz(channels)]);
+    return engines;
+}
+
 void Dma::transferNow(int mode, uint8_t channels) {
     // Transfer right away on channels that are enabled and set to a mode, for events that need the words before the
     // emulator carries on, like the display FIFO

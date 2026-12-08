@@ -72,6 +72,17 @@ public:
     static uint32_t *shareHiRes3D(uint32_t *buffer);
     static uint32_t rgb5ToRgb8(uint32_t color);
     static uint32_t rgb6ToRgb8(uint32_t color);
+
+    // Get the 2D engine whose palette or VRAM an ARM9 address is in, as a bit for each, or 0 if it's in neither
+    // LCDC VRAM counts as engine A's, since its VRAM display and display capture use it
+    static uint8_t displayEngines(uint32_t address) {
+        switch ((address >> 24) & 0xF) {
+            case 0x5: return (address & 0x400) ? 2 : 1;
+            case 0x6: return (((address >> 21) & 0x5) == 0x1) ? 2 : 1;
+            default: return 0;
+        }
+    }
+
     void invalidate3D() { dirty3D |= BIT(0); }
     bool marksCapture() { return capture.mark; }
 

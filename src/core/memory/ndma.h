@@ -35,6 +35,7 @@ public:
     void update();
     bool cartArmed();
     void transferNow(uint8_t type);
+    uint8_t displayEngines(uint8_t type);
 
     uint32_t readGcnt() { return ndmaGcnt; }
     uint32_t readSad(int i) { return ndmaSad[i]; }

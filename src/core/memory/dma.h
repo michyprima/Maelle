@@ -34,6 +34,7 @@ public:
     void trigger(int mode, uint8_t channels = 0xF);
     bool cartArmed();
     uint8_t armed(int mode);
+    uint8_t displayEngines(int mode);
     void transferNow(int mode, uint8_t channels = 0xF);
     void stop(int mode);
 
