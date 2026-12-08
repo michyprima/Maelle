@@ -338,9 +338,19 @@ FORCE_INLINE int Interpreter::runOpcode() {
     }
 }
 
+uint8_t *Interpreter::gbaRomCode(uint32_t pc) {
+    // The GBA ROM's first page is left out of the memory map while its GPIO registers at 0x80000C4-0x80000C9 can be
+    // read, but games like Pokemon Emerald run their main loop there; code past the registers can still be fetched
+    // straight from the ROM, since fetches only move forward until the next jump or page, where this is asked again,
+    // and a jump's target is far enough past them that the opcode before it isn't one either
+    if (!arm7 || !core->gbaMode || pc - 0x80000D0 >= 0x1000 - 0xD0) return nullptr;
+    return core->cartridgeGba.getRom(0x8000000);
+}
+
 uint16_t Interpreter::getOpcode16() {
     // Set the opcode pointer or fall back to a regular 16-bit opcode read
-    if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12]))
+    if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12]) &&
+            !(pcData = gbaRomCode(*registers[15])))
         return core->memory.read<uint16_t>(arm7, *registers[15]);
     pcData += (*registers[15] & 0xFFE);
     return U8TO16(pcData, 0);
@@ -348,7 +358,8 @@ uint16_t Interpreter::getOpcode16() {
 
 uint32_t Interpreter::getOpcode32() {
     // Set the opcode pointer or fall back to a regular 32-bit opcode read
-    if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12]))
+    if (!(pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[*registers[15] >> 12]) &&
+            !(pcData = gbaRomCode(*registers[15])))
         return core->memory.read<uint32_t>(arm7, *registers[15]);
     pcData += (*registers[15] & 0xFFC);
     return U8TO32(pcData, 0);
@@ -440,16 +451,31 @@ void Interpreter::flushPipeline() {
     // Adjust the program counter and refill the pipeline after a jump
     // While the JIT is running, the pipeline is only marked for refilling if the interpreter needs it
     pipelineStale = lazyPipeline;
+    // Both opcodes come from the same pointer when they're in one page that has one, otherwise from reads in order
     if (cpsr & BIT(5)) { // THUMB mode
-        *registers[15] = (*registers[15] & ~0x1) + 2;
+        uint32_t pc = *registers[15] = (*registers[15] & ~0x1) + 2;
         if (lazyPipeline) return;
-        pipeline[0] = core->memory.read<uint16_t>(arm7, *registers[15] - 2);
+        if ((pc & 0xFFE) && ((pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[pc >> 12]) ||
+                (pcData = gbaRomCode(pc)))) {
+            pcData += (pc & 0xFFE);
+            pipeline[0] = U8TO16(pcData - 2, 0);
+            pipeline[1] = U8TO16(pcData, 0);
+            return;
+        }
+        pipeline[0] = core->memory.read<uint16_t>(arm7, pc - 2);
         pipeline[1] = getOpcode16();
     }
     else { // ARM mode
-        *registers[15] = (*registers[15] & ~0x3) + 4;
+        uint32_t pc = *registers[15] = (*registers[15] & ~0x3) + 4;
         if (lazyPipeline) return;
-        pipeline[0] = core->memory.read<uint32_t>(arm7, *registers[15] - 4);
+        if ((pc & 0xFFC) && ((pcData = (arm7 ? core->memory.readMap7 : core->memory.readMap9A)[pc >> 12]) ||
+                (pcData = gbaRomCode(pc)))) {
+            pcData += (pc & 0xFFC);
+            pipeline[0] = U8TO32(pcData - 4, 0);
+            pipeline[1] = U8TO32(pcData, 0);
+            return;
+        }
+        pipeline[0] = core->memory.read<uint32_t>(arm7, pc - 4);
         pipeline[1] = getOpcode32();
     }
 }

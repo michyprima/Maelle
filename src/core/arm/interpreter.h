@@ -60,6 +60,7 @@ public:
     int hleMath(uint32_t opcode);
     int hleSkin();
 
+    uint8_t *gbaRomCode(uint32_t pc);
     uint16_t getOpcode16();
     uint32_t getOpcode32();
 
