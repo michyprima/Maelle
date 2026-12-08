@@ -49,7 +49,10 @@ writeAddress, codegen, codegenEnd = header[2], header[3], header[3] + header[4]
 epCount, ecCount, recordWords, sampleWords = header[6], header[7], header[8], header[9]
 if (epCount, ecCount) != (len(slots), len(counters)):
     sys.exit(f'the trace has {epCount} slots and {ecCount} counts, the source has {len(slots)} and {len(counters)}')
-if recordWords != 2 + epCount + ecCount + 6 + 64 + 16 + 2:
+# Records since b656def also have, for each 2D engine, when each scanline was finished and how long it waited for its
+# 3D line, and when the emulator reached each scanline, as 16-bit values packed two to a word
+perLine = recordWords == 2 + epCount + ecCount + 6 + 64 + 2 * (8 + 192) + 2 + 97
+if not perLine and recordWords != 2 + epCount + ecCount + 6 + 64 + 16 + 2:
     sys.exit(f'the trace\'s records are {recordWords} words, which this script doesn\'t know')
 if sampleWords != 8:
     sys.exit(f'the trace\'s samples are {sampleWords} words, which this script doesn\'t know')
@@ -103,8 +106,13 @@ while at + 8 <= len(data):
                 else None, next((findBlock(a) for a in stack if codegen <= a < codegenEnd), None), True))
     at += 8 + words * 4
 
+def halves(words, count):
+    # Unpack 16-bit values stored two to a big-endian word
+    return [(w >> 16, w & 0xFFFF)[k] for w in words for k in range(2)][:count]
+
 def decode(v):
-    # Split a record into named fields, all times in microseconds; 2D times are since the frame started
+    # Split a record into named fields, all times in microseconds; 2D times are since the frame started, and so are
+    # the per-scanline ones, kept apart from the tables' fields
     r, i = {}, 2
     r['frame'], r['wall'] = v[0], v[1]
     r['slots'] = dict(zip(slots, v[i:i + epCount])); i += epCount
@@ -112,9 +120,19 @@ def decode(v):
     r['gpu frames'], r['gpu build'], r['gpu draw'], r['2D waits 3D'], r['ring level'], r['ring low'] = v[i:i + 6]; i += 6
     r['tasks'] = dict(zip(tasks, v[i:i + 64])); i += 64
     for engine in 'AB':
+        if perLine:
+            fields = v[i:i + 6] + v[i + 6 + 192:i + 8 + 192]
+            r['2D %s line done' % engine] = halves(v[i + 6:i + 6 + 96], 192)
+            r['2D %s line waited 3D' % engine] = halves(v[i + 6 + 96:i + 6 + 192], 192)
+            i += 8 + 192
+        else:
+            fields = v[i:i + 8]
+            i += 8
         r['2D ' + engine] = dict(zip(('first start', 'first end', 'last end', 'busy', 'long time', 'long lines',
-            'away lines', 'at middle'), v[i:i + 8])); i += 8
-    r['reached middle'], r['reached end'] = v[i:i + 2]
+            'away lines', 'at middle'), fields))
+    r['reached middle'], r['reached end'] = v[i:i + 2]; i += 2
+    if perLine:
+        r['emulator line'] = halves(v[i:i + 97], 193)
     return r
 
 frames = [decode(v) for _, v in sorted(records.items())]
