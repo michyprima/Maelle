@@ -973,8 +973,10 @@ uint8_t *Gpu3DRenderer::getTexture(uint32_t address) {
 }
 
 uint8_t *Gpu3DRenderer::getPalette(uint32_t address) {
-    // Get a pointer to palette data
-    uint8_t *slot = core->memory.pal3D[address >> 14];
+    // Get a pointer to palette data; palette addresses wrap at 128KB, 8 slots of 16KB of which only the first 6 can be
+    // mapped, as melonDS has it. Compressed textures' block bases reach past 96KB, and so can a plain palette base
+    address &= 0x1FFFF;
+    uint8_t *slot = (address < 0x18000) ? core->memory.pal3D[address >> 14] : nullptr;
     return slot ? &slot[address & 0x3FFF] : nullptr;
 }
 
