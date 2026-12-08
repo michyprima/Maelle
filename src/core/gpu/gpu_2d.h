@@ -33,12 +33,12 @@ class Core;
 struct Gpu2DEntry {
     enum Type : uint8_t {
         DISPCNT, BGCNT, BGHOFS, BGVOFS, BGPA, BGPB, BGPC, BGPD, BGX, BGY, WINH, WINV,
-        WININ, WINOUT, MOSAIC, BLDCNT, BLDALPHA, BLDY, MASTER_BRIGHT, LINE
+        WININ, WINOUT, MOSAIC, BLDCNT, BLDALPHA, BLDY, MASTER_BRIGHT, OAM, LINE
     };
 
     Type type;
-    uint8_t index; // The background or window, or for scanlines, whether the display capture takes it
-    uint32_t mask; // For scanlines, the display capture settings at its start
+    uint8_t index; // The background or window, for OAM the write's size, or for scanlines, whether the display capture takes it
+    uint32_t mask; // For OAM, the offset in the engine's OAM; for scanlines, the display capture settings at its start
     uint32_t value; // For scanlines, which one
 };
 
@@ -91,6 +91,13 @@ public:
     void copyRegisters(const Gpu2D &other);
     void replay(const Gpu2DEntry &entry);
 
+    // OAM can change between scanlines, as games show more objects by rewriting it as the screen is drawn, so a drawing
+    // copy reads its own OAM, taken at the start of each frame and kept up to date by the writes made during it
+    void copyOam();
+    void writeOam(uint32_t offset, uint8_t size, uint32_t value) {
+        if (queue) queue->push({ Gpu2DEntry::OAM, size, offset, value });
+    }
+
     uint32_t *getFramebuffer() { return framebuffer; }
     int get3DShift() { return frameShiftSet ? frameShift3D : 0; }
     void setFramebuffer(uint32_t *buffer) { framebuffer = buffer ? buffer : ownFramebuffer; }
@@ -131,6 +138,7 @@ private:
 
     uint32_t bgVramAddr, objVramAddr;
     uint8_t *palette, *oam;
+    uint8_t ownOam[0x400] = {};
     uint8_t **extPalettes;
 
     uint32_t ownFramebuffer[256 * 192] = {};

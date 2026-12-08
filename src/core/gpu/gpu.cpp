@@ -847,6 +847,7 @@ void Gpu::scanline355() {
                 for (int i = 0; i < 2; i++) {
                     if (!drawers[i]) drawers[i] = new Gpu2D(core, i);
                     drawers[i]->copyRegisters(core->gpu2D[i]);
+                    drawers[i]->copyOam();
                     drawers[i]->setFramebuffer(core->gpu2D[i].getFramebuffer());
 #ifdef FAST2D_CHECK
                     fastTargets[i] = drawers[i]->getFramebuffer();

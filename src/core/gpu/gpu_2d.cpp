@@ -141,6 +141,12 @@ void Gpu2D::copyRegisters(const Gpu2D &other) {
     masterBright = other.masterBright;
 }
 
+void Gpu2D::copyOam() {
+    // Take the engine's OAM as it is now, and read from this copy from then on
+    memcpy(ownOam, core->memory.oam + engine * 0x400, sizeof(ownOam));
+    oam = ownOam;
+}
+
 void Gpu2D::replay(const Gpu2DEntry &entry) {
     // Apply a register write that was made to another copy of the engine
     switch (entry.type) {
@@ -163,6 +169,12 @@ void Gpu2D::replay(const Gpu2DEntry &entry) {
     case Gpu2DEntry::BLDALPHA: return writeBldAlpha(entry.mask, entry.value);
     case Gpu2DEntry::BLDY: return writeBldY(entry.value);
     case Gpu2DEntry::MASTER_BRIGHT: return writeMasterBright(entry.mask, entry.value);
+    case Gpu2DEntry::OAM:
+        switch (entry.index) {
+            case 1: return writeLsb<uint8_t>(&ownOam[entry.mask], entry.value);
+            case 2: return writeLsb<uint16_t>(&ownOam[entry.mask], entry.value);
+            default: return writeLsb<uint32_t>(&ownOam[entry.mask], entry.value);
+        }
     default: return;
     }
 }

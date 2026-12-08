@@ -1264,6 +1264,7 @@ template <typename T> void Memory::writeFallback(bool arm7, uint32_t address, T 
 
         case 0x7000000: // OAM
             data = &oam[address & 0x7FF];
+            core->gpu2D[(address >> 10) & 1].writeOam(address & 0x3FF, sizeof(T), value);
             break;
 
         case 0x8000000: case 0x9000000: // GBA slot ROM
