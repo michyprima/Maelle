@@ -992,6 +992,21 @@ FORCE_INLINE uint32_t Gpu3DRenderer::interpolateLinear(uint32_t v1, uint32_t v2,
         return v2 + (v1 - v2) * (x2 - x) / (x2 - x1);
 }
 
+// Interpolate a Z-buffer depth along a polygon edge, X lines from its top out of its length, the way melonDS does: from
+// the nearer end, with the difference shifted down to 10 bits and a 22-bit reciprocal of the length, both truncated
+FORCE_INLINE uint32_t Gpu3DRenderer::interpolateZEdge(uint32_t z1, uint32_t z2, int32_t x, int32_t length) {
+    if (length <= 0 || z1 == z2) return z1;
+    x = std::max(0, std::min(x, length));
+    uint32_t base = std::min(z1, z2), diff = (z1 < z2) ? (z2 - z1) : (z1 - z2);
+    int32_t factor = (z1 < z2) ? x : (length - x);
+    int shift = 0;
+    while (diff > 0x3FF) {
+        diff >>= 1;
+        shift++;
+    }
+    return base + (uint32_t(((uint64_t)diff * factor * ((1 << 22) / length)) >> 22) << shift);
+}
+
 // Steps linear interpolation across consecutive X values, using a quotient and remainder instead of dividing
 // It only steps when the products in interpolateLinear can't overflow, so the results always match it exactly
 struct LinearStepper {
@@ -1535,8 +1550,15 @@ void Gpu3DRenderer::getSpan(int line, int polygonIndex, Span &span) {
     for (int i = 0; i < 2; i++) {
         int i2 = i * 2;
 
-        // Linearly interpolate the Z value of a polygon edge
-        ze[i] = interpolateLinear(vertices[v[i2]]->z, vertices[v[i2 + 1]]->z, xe1[i], xe[i], xe2[i]);
+        // Interpolate the Z value of a polygon edge by its Y position as melonDS does, even on X-major edges, and as if a
+        // DS line further down on edges at least as wide as they are tall whose X moves outwards; taking it at the span's
+        // end on those edges, and with exact division, put Z a little off, so polygons touching at the same depth could
+        // swap in front of each other (Pokémon Black 2's ground shadow over the Pokémon Center door)
+        const Vertex *top = vertices[v[i2]], *bottom = vertices[v[i2 + 1]];
+        if (top->y > bottom->y) SWAP(top, bottom); // X-major edges were ordered by X
+        int32_t zOffset = (abs(bottom->x - top->x) >= bottom->y - top->y && bottom->y != top->y &&
+            (i ^ (bottom->x < top->x))) ? (1 << resShift) : 0;
+        ze[i] = interpolateZEdge(top->z, bottom->z, line - top->y + zOffset, bottom->y - top->y);
         
         // Fall back to linear interpolation if the W values are equal and their lower bits are clear
         if (ws[i2] == ws[i2 + 1] && !(ws[i2] & 0x00FE)) {
@@ -1659,7 +1681,11 @@ template <bool wBuffer, bool antiAlias, bool textured> void Gpu3DRenderer::drawS
 
     int lastS = 0xFFFF, lastT = 0xFFFF;
     uint32_t texel;
-    LinearStepper zStep(ze[0], ze[1], x1, x4);
+    // Z-buffer depths across the span come from the nearer end, as melonDS works them out: the difference is taken in
+    // whole steps of 0x200, so spans whose ends are closer than that keep the nearer depth all the way across
+    const uint32_t zBase = std::min(ze[0], ze[1]), zSteps = ((ze[0] < ze[1]) ? (ze[1] - ze[0]) : (ze[0] - ze[1])) >> 9;
+    const int32_t zLength = int32_t(x4) - int32_t(x1);
+    const uint32_t zRecip = (zLength > 0) ? (1 << 22) / zLength : 0;
 
     // When W is the same at both ends, attributes are interpolated linearly; step them instead of dividing per pixel
     // Steppers give the same results as interpolateLinear for any X; unused ones get an empty range, which skips
@@ -1720,8 +1746,12 @@ template <bool wBuffer, bool antiAlias, bool textured> void Gpu3DRenderer::drawS
             else if (wShift < 0)
                 depth >>= -wShift;
         }
+        else if (zLength <= 0 || ze[0] == ze[1]) {
+            depth = ze[0];
+        }
         else {
-            depth = zStep.get(x);
+            int32_t pos = std::max(0, std::min(int32_t(x) - int32_t(x1), zLength));
+            depth = zBase + uint32_t(((uint64_t)zSteps * ((ze[0] < ze[1]) ? pos : (zLength - pos)) * zRecip) >> 13);
         }
 
         // Depth test the pixel on the front layer, and on the back layer if under an anti-aliased edge

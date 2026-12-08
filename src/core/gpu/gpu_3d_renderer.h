@@ -191,6 +191,7 @@ private:
     uint8_t *getPalette(uint32_t address);
 
     static uint32_t interpolateLinear(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2);
+    static uint32_t interpolateZEdge(uint32_t z1, uint32_t z2, int32_t x, int32_t length);
     static uint32_t interpolateLinRev(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2);
     static uint32_t interpolateFactor(uint32_t factor, uint32_t shift, uint32_t v1, uint32_t v2);
     static uint32_t interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, uint32_t x, uint32_t x2);
