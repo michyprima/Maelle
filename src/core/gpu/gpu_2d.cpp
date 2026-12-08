@@ -870,6 +870,12 @@ void Gpu2D::drawExtended(int bg, int line) {
             uint32_t word = 0;
             int wordX = -1; // The first pixel of the word that was read last
 
+            // With high-res 3D, engine B showing a row where the last display capture put this scanline, unscrolled,
+            // shows that capture's 3D, so its pixels are tagged to be drawn from the capture's high-res frame
+            uint32_t tag = 0;
+            if (engine == 1 && core->gpu.marksCapture() && x == 0 && (bgCnt[bg] & BIT(2)))
+                tag = core->gpu.captureTag(line, 0, core->memory.getReadPtr(0, rowBase));
+
             if (bgCnt[bg] & BIT(2)) { // Direct color bitmap
                 for (int i = 0; i < 256; i++, x++) {
                     int px = wrap ? (x & (sizeX - 1)) : x;
@@ -880,7 +886,7 @@ void Gpu2D::drawExtended(int bg, int line) {
                     }
                     uint16_t pixel = word >> ((px & 1) * 16);
                     if (pixel & BIT(15))
-                        drawBgPixel(bg, line, i, pixel);
+                        drawBgPixel(bg, line, i, pixel | tag);
                 }
             }
             else { // 256 color bitmap
@@ -1290,6 +1296,13 @@ template <bool gbaMode> void Gpu2D::drawObjects(int line, bool window) {
                 // Adjust the bitmap offset based on whether or not the sprite is vertically flipped
                 dataBase += ((object[1] & BIT(13)) ? (height - spriteY - 1) : spriteY) * bitmapWidth * 2;
 
+                // With high-res 3D, an engine B object row where the last display capture put this scanline's pixels
+                // under it shows that capture's 3D, so its pixels are tagged to be drawn from the capture's high-res
+                // frame, as for backgrounds
+                uint32_t tag = 0;
+                if (engine == 1 && core->gpu.marksCapture() && !(object[1] & BIT(12)))
+                    tag = core->gpu.captureTag(line, x, core->memory.getReadPtr(0, dataBase));
+
                 // Draw a line of the object, reading 2 pixels at a time and skipping pairs with nothing to draw
                 uint32_t pair = 0;
                 for (int j = 0; j < width; j++) {
@@ -1308,7 +1321,7 @@ template <bool gbaMode> void Gpu2D::drawObjects(int line, bool window) {
                     // Draw a pixel
                     uint16_t pixel = pair >> ((j & 1) * 16);
                     if (pixel & BIT(15))
-                        drawObjPixel(line, offset, pixel, priority);
+                        drawObjPixel(line, offset, pixel | tag, priority);
                 }
             }
             continue;

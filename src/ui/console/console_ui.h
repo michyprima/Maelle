@@ -115,6 +115,10 @@ public:
     static void *blankHiRes; // A blank texture for screens without high-res 3D, which shows their native 3D
     static int hiResScreens; // The screens the 3D is on: bit 0 for the top, bit 1 for the bottom
     static int hiResShift; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
+    static CaptureOut captureData; // The high-res 3D frame of a capture the other screen shows, taken from the core
+    static void *hiResCaptureTexture; // A texture of that frame, or null when there isn't one
+    static void *captureSourceTexture; // Engine A's lines the capture was taken from, whose 3D pixels show that frame
+    static void *allSource3D; // A source for captures of the 3D engine's output, where every pixel is 3D
 
     // When the GPU builds the screens, it also converts the core's packed frames to colors, so the CPU doesn't have to
     static uint32_t *packedData; // The packed frame taken from the core, which the screen textures use, or null
@@ -125,7 +129,8 @@ public:
     static void *composed[2], *composedLast[2];
     static bool screensComposed; // Whether the screens being drawn are those
     static bool composedHigh; // Whether the last screens built are at twice the size, or else at the DS's
-    static void composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high);
+    static void composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high,
+        void *hiResCapture, int hiResCaptureShift, void *captureSource);
     static void composeGbaScreen(void *gba, bool packed);
 
     // With ghosting at native size, frames alternate between two halves of the framebuffer, so the last one is kept as
@@ -169,8 +174,8 @@ public:
     static void destroyTexture(void *texture);
     static void releaseTexture(void *texture);
     static void drawFrames(void *tv, void *gamepad);
-    static void *createHiResTexture(uint32_t *data);
-    static void *createPackedTexture(uint32_t *data, int width, int height);
+    static void *createHiResTexture(uint32_t *data, bool flush = true);
+    static void *createPackedTexture(uint32_t *data, int width, int height, bool flush = true);
     static void destroyHiResTexture(void *texture);
     static void drawTexture(void *texture, float tx, float ty, float tw, float th, float x, float y,
         float w, float h, bool filter = true, int rotation = 0, uint32_t color = 0xFFFFFFFF);

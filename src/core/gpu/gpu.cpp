@@ -116,8 +116,12 @@ Gpu::~Gpu() {
         Buffers &buffers = framebuffers.front();
         freeFramebuffer(buffers.framebuffer);
         freeFramebuffer(buffers.hiRes3D);
+        freeFramebuffer(buffers.captured.hiRes);
+        freeFramebuffer(buffers.captured.source);
         framebuffers.pop();
     }
+    freeFramebuffer(capture.hiRes);
+    freeFramebuffer(capture.source);
 }
 
 void Gpu::init() {
@@ -222,7 +226,73 @@ uint16_t Gpu::rgb6ToRgb5(uint32_t color) {
     return BIT(15) | (b << 10) | (g << 5) | r;
 }
 
-bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens3D, uint32_t **packed, int *shift3D) {
+void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
+    // Hand over the last capture's high-res frame if engine B showed it this frame, with the frame engine A's output
+    // was in if it was captured from that
+    if (buffers.hiRes3D && capture.hiRes && marked.shown.load(std::memory_order_relaxed)) {
+        uint32_t *source = capture.source ? shareFramebuffer(capture.source) : nullptr;
+        if (!capture.source || source) {
+            buffers.captured.hiRes = shareFramebuffer(capture.hiRes);
+            buffers.captured.shift = capture.shift;
+            buffers.captured.source = source;
+            buffers.captured.sourceHalf = capture.sourceHalf;
+            if (!buffers.captured.hiRes) {
+                freeFramebuffer(source);
+                buffers.captured.source = nullptr;
+            }
+        }
+    }
+    if (marked.shown.load(std::memory_order_relaxed))
+        marked.shown.store(false, std::memory_order_relaxed);
+
+    // Keep this frame's capture and its high-res 3D frame, if it captured anything that can have 3D; a capture of
+    // engine A's output also keeps this frame, whose engine A lines say which pixels showed 3D, unless engine A's lines
+    // went to both screens
+    CaptureFrame &frame = captures[capture.current];
+    if (frame.any) {
+        freeFramebuffer(capture.hiRes);
+        freeFramebuffer(capture.source);
+        capture.hiRes = capture.source = nullptr;
+        if (buffers.hiRes3D && (frame.from3D || !mixed)) {
+            capture.source = frame.from3D ? nullptr : shareFramebuffer(buffers.framebuffer);
+            if (frame.from3D || capture.source)
+                capture.hiRes = shareFramebuffer(buffers.hiRes3D);
+            if (!capture.hiRes) {
+                freeFramebuffer(capture.source);
+                capture.source = nullptr;
+            }
+        }
+        // A capture of the 3D engine's output reads the frame as it is; one of engine A's output reads it moved by the
+        // 3D layer's scroll, like the screen does
+        capture.shift = frame.from3D ? 0 : buffers.shift3D;
+        capture.sourceHalf = swapped ? 0 : 1;
+        capture.current ^= 1;
+        clearCapture(captures[capture.current]);
+    }
+    capture.mark = Settings::highRes3D && capture.hiRes;
+}
+
+void Gpu::dropCapture() {
+    // Forget the last capture and this frame's, so nothing is tagged until a frame with a high-res frame captures
+    if (marked.shown.load(std::memory_order_relaxed))
+        marked.shown.store(false, std::memory_order_relaxed);
+    freeFramebuffer(capture.hiRes);
+    freeFramebuffer(capture.source);
+    capture.hiRes = capture.source = nullptr;
+    capture.mark = false;
+    clearCapture(captures[0]);
+    clearCapture(captures[1]);
+}
+
+void Gpu::clearCapture(CaptureFrame &frame) {
+    // Forget a frame's captured scanlines before it's written again
+    if (!frame.any) return;
+    memset(frame.rows, 0, sizeof(frame.rows));
+    frame.any = false;
+}
+
+bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens3D, uint32_t **packed, int *shift3D,
+        CaptureOut *captured) {
     // Check if a new frame is ready
     if (!ready.load())
         return false;
@@ -317,17 +387,25 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
         }
         else if (upscale) {
             if (buffers.hiRes3D) {
-                // Draw the screens upscaled, replacing any 3D pixels with high-res output
+                // Draw the screens upscaled, replacing any 3D pixels with high-res output, and pixels showing a
+                // captured 3D frame with that frame's high-res output
                 // Both screens use the same high-res lines, since 3D can be on either of them
                 // A scrolled 3D layer reads the high-res frame moved; its 3D pixels all come from within it
                 for (int y = 0; y < 192 * 2; y++) {
                     const uint32_t *line = &buffers.framebuffer[y * 256];
-                    const uint32_t *hiRes = &buffers.hiRes3D[(y % 192) * 256 * 4];
+                    const uint32_t *hiRes3DLine = &buffers.hiRes3D[(y % 192) * 256 * 4];
+                    const CaptureOut &cap = buffers.captured;
+                    const uint32_t *hiResCaptureLine = cap.hiRes ? &cap.hiRes[(y % 192) * 256 * 4] : nullptr;
+                    const uint32_t *sourceLine = cap.source ? &cap.source[cap.sourceHalf * 256 * 192 + (y % 192) * 256] :
+                        nullptr;
                     uint32_t *out0 = &out[y * 256 * 4], *out1 = out0 + 256 * 2;
                     for (int x = 0; x < 256; x++) {
                         uint32_t value = line[x];
-                        int src = x + buffers.shift3D;
-                        if ((value & BIT(26)) && src >= 0 && src < 256) { // 3D
+                        bool capture = !(value & BIT(26)) && (value & BIT(27)) && hiResCaptureLine &&
+                            (!sourceLine || (sourceLine[x] & BIT(26)));
+                        const uint32_t *hiRes = capture ? hiResCaptureLine : hiRes3DLine;
+                        int src = x + (capture ? cap.shift : buffers.shift3D);
+                        if (((value & BIT(26)) || capture) && src >= 0 && src < 256) { // 3D
                             uint32_t value2 = hiRes[src * 2 + 0];
                             out0[x * 2 + 0] = rgb6ToRgb8((value2 & 0xFC0000) ? value2 : value);
                             value2 = hiRes[src * 2 + 1];
@@ -356,13 +434,19 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
             }
         }
         else if (hiRes3D) {
-            // Draw to a native resolution buffer, with alpha cleared where pixels show 3D
+            // Draw to a native resolution buffer, with alpha cleared where pixels show 3D, or a captured 3D frame if
+            // the caller takes its high-res frame too
             // Claim the output's cache blocks without reading them from memory first, since they're fully overwritten
             bool claim = !((uintptr_t)out & 31);
+            const CaptureOut &cap = buffers.captured;
+            bool capture = captured && cap.hiRes;
+            const uint32_t *source = cap.source ? &cap.source[cap.sourceHalf * 256 * 192] : nullptr;
             for (int i = 0; i < 256 * 192 * 2; i++) {
                 if (claim && !(i & 7)) claimBlock(&out[i]);
                 uint32_t value = buffers.framebuffer[i];
-                out[i] = rgb6ToRgb8(value) & ((value & BIT(26)) ? 0x00FFFFFF : 0xFFFFFFFF);
+                bool is3D = (value & BIT(26)) || (capture && (value & BIT(27)) &&
+                    (!source || (source[i % (256 * 192)] & BIT(26))));
+                out[i] = rgb6ToRgb8(value) & (is3D ? 0x00FFFFFF : 0xFFFFFFFF);
             }
         }
         else {
@@ -381,6 +465,13 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
     }
     else {
         freeFramebuffer(buffers.hiRes3D);
+    }
+    if (hiRes3D && captured) {
+        *captured = buffers.captured;
+    }
+    else {
+        freeFramebuffer(buffers.captured.hiRes);
+        freeFramebuffer(buffers.captured.source);
     }
 
     if (Settings::screenGhost && !frontendGhosting && !(packed && *packed)) {
@@ -750,6 +841,7 @@ void Gpu::scanline355() {
                 // Engine A's lines, with the 3D, are on the top screen with display swap, and on both if it changed
                 buffers.screens3D = mixed ? 3 : swapped ? 1 : 2;
             }
+            markHiResCapture(buffers, mixed, swapped);
 
             buffers.id = frameNumber;
 #ifdef FRAME_CAPTURE
@@ -766,6 +858,11 @@ void Gpu::scanline355() {
             ready.store(true);
             mutex.unlock();
             EP_ADD(EP_FRAMECOPY, frameCopy);
+        }
+        else {
+            // A frame that wasn't queued has no high-res frame taken, since taking one can wait on the GPU, so its
+            // capture can't be shown in high-res; the next frame shows it at the DS's resolution instead
+            dropCapture();
         }
 
         frameNumber++;
@@ -1041,6 +1138,21 @@ bool Gpu::fastEntry(int engine) {
     return true;
 }
 
+void Gpu::noteCapture(uint32_t cnt, int line, int width, const uint8_t *dst) {
+    // With high-res 3D, keep where a captured scanline went in VRAM, so engine B can tell when it shows it; only
+    // captures of source A alone, a whole line wide and written directly, are kept
+    CaptureFrame &frame = captures[capture.current];
+    bool sourceA = !(cnt & 0x60000000) || ((cnt & 0x40000000) && (cnt & 0x1F) >= 16 && !(cnt & 0x1F00));
+    if (!sourceA || width != 256 || !dst) {
+        frame.rows[line] = nullptr;
+        return;
+    }
+    frame.rows[line] = dst;
+    bool from3D = (cnt & BIT(24));
+    if (frame.from3D != from3D) frame.from3D = from3D;
+    if (!frame.any) frame.any = true;
+}
+
 bool Gpu::captureLine(uint32_t cnt, int line, const uint32_t *rawLine, bool directOnly) {
     // Capture a scanline with the given capture settings, from engine A's output that was just drawn
     // Off the emulator thread, VRAM can only be accessed directly, so it gives up if that's not possible
@@ -1138,6 +1250,8 @@ bool Gpu::captureLine(uint32_t cnt, int line, const uint32_t *rawLine, bool dire
         }
         break;
     }}
+
+    if (Settings::highRes3D) noteCapture(cnt, line, width, dst);
     return true;
 }
 

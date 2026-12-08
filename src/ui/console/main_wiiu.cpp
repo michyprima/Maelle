@@ -82,6 +82,7 @@
 extern const uint8_t shader_wiiu_gsh[];
 extern const uint8_t screen_wiiu_gsh[];
 extern const uint8_t screen_packed_wiiu_gsh[];
+extern const uint8_t screen_capture_wiiu_gsh[];
 extern const uint8_t screen_gba_wiiu_gsh[];
 extern const uint8_t screen_blend_wiiu_gsh[];
 extern const uint8_t screen_sharp_wiiu_gsh[];
@@ -111,6 +112,7 @@ bool scanned;
 WHBGfxShaderGroup group;
 WHBGfxShaderGroup screenGroup; // Builds high-res screens, from native ones with high-res 3D over them
 WHBGfxShaderGroup packedGroup; // The same from the core's packed native frames, converting their colors too
+WHBGfxShaderGroup captureGroup; // The same for a screen showing a captured 3D frame, with high-res 3D where it was 3D
 WHBGfxShaderGroup gbaGroup; // Builds the GBA screen from the core's 15-bit frames, converting their colors
 WHBGfxShaderGroup blendGroup; // Draws native screens averaged with the last frame's, for ghosting
 WHBGfxShaderGroup sharpGroup; // Draws screens with the sharp filter
@@ -677,10 +679,13 @@ static bool initCompose() {
     return true;
 }
 
-void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high) {
+void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high,
+        void *hiResCapture, int hiResCaptureShift, void *captureSource) {
     // Build both screens into the next targets, at twice the size if high, putting the high-res 3D over the screen it's
-    // on, read moved across by a scrolled 3D layer's shift, then set the TV's state up again for drawing; packed screens are the core's frames as they are, which the
-    // shader converts
+    // on, read moved across by a scrolled 3D layer's shift, and the high-res 3D of a capture over the other screen's
+    // pixels that show it where its source had 3D, then set the TV's state up again for drawing; packed screens are
+    // the core's frames as they are, which the shader converts, and a packed screen showing a capture has a shader of
+    // its own, so the other screens don't pay for telling its pixels apart
     WHBGfxShaderGroup &shaders = packed ? packedGroup : screenGroup;
     int width = high ? 512 : 256, height = high ? 384 : 192;
     composeCurrent ^= 1;
@@ -693,23 +698,30 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
     GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
     GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
         (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0);
-    GX2SetFetchShader(&shaders.fetchShader);
-    GX2SetVertexShader(shaders.vertexShader);
-    GX2SetPixelShader(shaders.pixelShader);
     GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
     GX2SetAttribBuffer(1, sizeof(composeCoords), 2 * sizeof(float), composeCoords);
     GX2SetAttribBuffer(2, sizeof(composeColors), 4 * sizeof(float), composeColors);
     for (int i = 0; i < 2; i++) {
         GX2ColorBuffer &target = (high ? composeTargets : nativeTargets)[i][composeCurrent];
         GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
-        GX2SetPixelTexture((GX2Texture*)(i ? bottom : top), shaders.pixelShader->samplerVars[0].location);
-        GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[0].location);
         bool hasHiRes = ((hiResScreens & (1 << i)) && hiRes);
-        GX2Texture *screenHiRes = (GX2Texture*)(hasHiRes ? hiRes : blankHiRes);
-        float offset[] = { hasHiRes ? hiResShift / 256.0f : 0.0f, 0, 0, 0 };
+        bool hasCapture = (!(hiResScreens & (1 << i)) && hiResCapture);
+        bool captureShader = (packed && hasCapture && captureSource);
+        WHBGfxShaderGroup &screenShaders = captureShader ? captureGroup : shaders;
+        GX2SetFetchShader(&screenShaders.fetchShader);
+        GX2SetVertexShader(screenShaders.vertexShader);
+        GX2SetPixelShader(screenShaders.pixelShader);
+        GX2SetPixelTexture((GX2Texture*)(i ? bottom : top), screenShaders.pixelShader->samplerVars[0].location);
+        GX2SetPixelSampler(&samplers[0], screenShaders.pixelShader->samplerVars[0].location);
+        GX2Texture *screenHiRes = (GX2Texture*)(hasHiRes ? hiRes : hasCapture ? hiResCapture : blankHiRes);
+        float offset[] = { hasHiRes ? hiResShift / 256.0f : hasCapture ? hiResCaptureShift / 256.0f : 0.0f, 0, 0, 0 };
         GX2SetPixelUniformReg(0, 4, offset);
-        GX2SetPixelTexture(screenHiRes, shaders.pixelShader->samplerVars[1].location);
-        GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[1].location);
+        GX2SetPixelTexture(screenHiRes, screenShaders.pixelShader->samplerVars[1].location);
+        GX2SetPixelSampler(&samplers[0], screenShaders.pixelShader->samplerVars[1].location);
+        if (captureShader) {
+            GX2SetPixelTexture((GX2Texture*)captureSource, screenShaders.pixelShader->samplerVars[2].location);
+            GX2SetPixelSampler(&samplers[0], screenShaders.pixelShader->samplerVars[2].location);
+        }
         GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
         GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
             target.surface.image, target.surface.imageSize);
@@ -752,15 +764,15 @@ void ConsoleUI::composeGbaScreen(void *gba, bool packed) {
     WHBGfxBeginRenderTV();
 }
 
-void *ConsoleUI::createHiResTexture(uint32_t *data) {
+void *ConsoleUI::createHiResTexture(uint32_t *data, bool flush) {
     // Wrap a high-res 3D frame from the core in a texture, using it in place; it has the 2D engine's packed 3D pixels,
-    // 512 pixels to a line, which the screen shader unpacks
+    // 512 pixels to a line, which the screen shader unpacks; flush is false for a frame that was already flushed
     if (!data) return blankHiRes;
-    void *texture = createPackedTexture(data, 512, 384);
+    void *texture = createPackedTexture(data, 512, 384, flush);
     return texture ? texture : blankHiRes;
 }
 
-void *ConsoleUI::createPackedTexture(uint32_t *data, int width, int height) {
+void *ConsoleUI::createPackedTexture(uint32_t *data, int width, int height, bool flush) {
     // Wrap a frame of the 2D engine's packed pixels from the core in a texture, using it in place, with the bytes of
     // each word in its channels from the top, or return null if its rows don't line up with a texture's; it's
     // destroyed like a high-res 3D texture
@@ -782,7 +794,9 @@ void *ConsoleUI::createPackedTexture(uint32_t *data, int width, int height) {
     }
     texture->surface.image = data;
 
-    // The GPU or the CPU might have written the frame, so flush it and drop any of it the texture cache has
+    // The GPU or the CPU might have written the frame, so flush it and drop any of it the texture cache has, unless it
+    // was already
+    if (!flush) return texture;
     if (!uiHoldsGx2) gx2Mutex.lock();
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, texture->surface.image, texture->surface.imageSize);
     if (!uiHoldsGx2) gx2Mutex.unlock();
@@ -803,13 +817,15 @@ static void shaderTest() {
     // Draw every 18-bit color through the packed screen shader, one per pixel, as a 2D pixel, as a 3D pixel with no
     // high-res 3D over it, and as high-res 3D over a 3D pixel, then every 15-bit color through the GBA screen shader,
     // eight times over, with the bits they should ignore set at random, and check the GPU's colors against the CPU's
-    // conversion; the results go to shadertest.txt
+    // conversion; then the same through the shader for screens showing a captured 3D frame, where pixels marked as
+    // captured are 3D only if their source pixel is, and pixels marked as 3D aren't; the results go to shadertest.txt
     const int size = 512;
     std::string path = std::string(WHBGetSdCardMountPath()) + "/wiiu/apps/maelle/shadertest.txt";
     FILE *file = fopen(path.c_str(), "w");
     if (!file) return;
     uint32_t *native = (uint32_t*)MEMAllocFromDefaultHeapEx(size * size * 4, 0x1000);
     uint32_t *hiRes = (uint32_t*)MEMAllocFromDefaultHeapEx(size * size * 4, 0x1000);
+    uint32_t *source = (uint32_t*)MEMAllocFromDefaultHeapEx(size * size * 4, 0x1000);
     GX2ColorBuffer target;
     memset(&target, 0, sizeof(target));
     target.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
@@ -825,18 +841,21 @@ static void shaderTest() {
     GX2CalcSurfaceSizeAndAlignment(&target.surface);
     GX2InitColorBufferRegs(&target);
     target.surface.image = MEMAllocFromDefaultHeapEx(target.surface.imageSize, target.surface.alignment);
-    if (!native || !hiRes || !target.surface.image) {
+    if (!native || !hiRes || !source || !target.surface.image) {
         fprintf(file, "Not enough memory\n");
         fclose(file);
         return;
     }
 
-    const char *names[] = { "2D pixels", "3D pixels without high-res 3D", "High-res 3D over 3D pixels", "GBA pixels" };
+    const char *names[] = { "2D pixels", "3D pixels without high-res 3D", "High-res 3D over 3D pixels", "GBA pixels",
+        "Captured 2D pixels", "Captured 3D pixels without high-res 3D", "High-res 3D over captured 3D pixels" };
     uint32_t failed = 0;
-    for (int pass = 0; pass < 4; pass++) {
+    for (int pass = 0; pass < 7; pass++) {
         // The color under test is always the pixel's index; high-res alphas cycle through 1-63
         for (uint32_t i = 0; i < size * size; i++) {
             uint32_t junk = testHash(i), other = testHash(i + 0x12345);
+            uint32_t from = testHash(i + 0x6789A); // The source pixel, 3D for captured 3D pixels and not for others
+            source[i] = (pass == 4) ? (from & ~BIT(26)) : (from | BIT(26));
             if (pass == 0) {
                 native[i] = i | (junk & 0xF8FC0000) | (junk & 0x03000000);
                 hiRes[i] = (other & ~0xFC0000) | ((1 + i % 63) << 18);
@@ -849,6 +868,18 @@ static void shaderTest() {
                 native[i] = (other & 0x3FFFF) | BIT(26) | (junk & 0xF8FC0000);
                 hiRes[i] = i | ((1 + i % 63) << 18) | (junk & 0xFF000000);
             }
+            else if (pass == 4) {
+                native[i] = i | (junk & 0xFCFC0000) | (junk & 0x03000000);
+                hiRes[i] = (other & ~0xFC0000) | ((1 + i % 63) << 18);
+            }
+            else if (pass == 5) {
+                native[i] = i | BIT(27) | (junk & 0xFFFC0000);
+                hiRes[i] = other & ~0xFC0000;
+            }
+            else if (pass == 6) {
+                native[i] = (other & 0x3FFFF) | BIT(27) | (junk & 0xFCFC0000);
+                hiRes[i] = i | ((1 + i % 63) << 18) | (junk & 0xFF000000);
+            }
             else {
                 native[i] = (i & 0x7FFF) | (junk & 0xFFFF8000);
                 hiRes[i] = other;
@@ -858,7 +889,8 @@ static void shaderTest() {
         DCFlushRange(target.surface.image, target.surface.imageSize);
         void *nativeTexture = ConsoleUI::createPackedTexture(native, size, size);
         void *hiResTexture = ConsoleUI::createPackedTexture(hiRes, size, size);
-        if (!nativeTexture || !hiResTexture) {
+        void *sourceTexture = ConsoleUI::createPackedTexture(source, size, size);
+        if (!nativeTexture || !hiResTexture || !sourceTexture) {
             fprintf(file, "%s: couldn't make the textures\n", names[pass]);
             failed++;
             continue;
@@ -866,7 +898,7 @@ static void shaderTest() {
 
         // Draw it like composeScreens does, or composeGbaScreen for GBA pixels though across the whole target, and
         // wait for the GPU
-        WHBGfxShaderGroup &shaders = (pass == 3) ? gbaGroup : packedGroup;
+        WHBGfxShaderGroup &shaders = (pass == 3) ? gbaGroup : (pass > 3) ? captureGroup : packedGroup;
         gx2Mutex.lock();
         GX2SetContextState(composeState);
         GX2SetViewport(0, 0, size, size, 0, 1);
@@ -879,7 +911,7 @@ static void shaderTest() {
         GX2SetFetchShader(&shaders.fetchShader);
         GX2SetVertexShader(shaders.vertexShader);
         GX2SetPixelShader(shaders.pixelShader);
-        if (pass < 3) {
+        if (pass != 3) {
             float offset[] = { 0, 0, 0, 0 }; // High-res 3D read where it is, as for a 3D layer that isn't scrolled
             GX2SetPixelUniformReg(0, 4, offset);
         }
@@ -889,9 +921,13 @@ static void shaderTest() {
         GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
         GX2SetPixelTexture((GX2Texture*)nativeTexture, shaders.pixelShader->samplerVars[0].location);
         GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[0].location);
-        if (pass < 3) {
+        if (pass != 3) {
             GX2SetPixelTexture((GX2Texture*)hiResTexture, shaders.pixelShader->samplerVars[1].location);
             GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[1].location);
+        }
+        if (pass > 3) {
+            GX2SetPixelTexture((GX2Texture*)sourceTexture, shaders.pixelShader->samplerVars[2].location);
+            GX2SetPixelSampler(&samplers[0], shaders.pixelShader->samplerVars[2].location);
         }
         GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
         GX2DrawDone();
@@ -899,6 +935,7 @@ static void shaderTest() {
         DCInvalidateRange(target.surface.image, target.surface.imageSize);
         ConsoleUI::destroyHiResTexture(nativeTexture);
         ConsoleUI::destroyHiResTexture(hiResTexture);
+        ConsoleUI::destroyHiResTexture(sourceTexture);
 
         // Every pixel should be the CPU's 8-bit version of its color, opaque, with GBA colors doubled to 6 bits first
         uint32_t wrong = 0;
@@ -922,13 +959,14 @@ static void shaderTest() {
     fclose(file);
     MEMFreeToDefaultHeap(native);
     MEMFreeToDefaultHeap(hiRes);
+    MEMFreeToDefaultHeap(source);
     MEMFreeToDefaultHeap(target.surface.image);
 }
 #endif
 
 void ConsoleUI::destroyHiResTexture(void *texture) {
     // Clean up a high-res 3D texture, leaving its frame to the caller
-    if (texture && texture != blankHiRes)
+    if (texture && texture != blankHiRes && texture != allSource3D)
         delete (GX2Texture*)texture;
 }
 
@@ -1809,6 +1847,11 @@ int runUi(int, void *) {
     WHBGfxInitShaderAttribute(&packedGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
     WHBGfxInitShaderAttribute(&packedGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
     WHBGfxInitFetchShader(&packedGroup);
+    WHBGfxLoadGFDShaderGroup(&captureGroup, 0, screen_capture_wiiu_gsh);
+    WHBGfxInitShaderAttribute(&captureGroup, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&captureGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    WHBGfxInitShaderAttribute(&captureGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+    WHBGfxInitFetchShader(&captureGroup);
     WHBGfxLoadGFDShaderGroup(&gbaGroup, 0, screen_gba_wiiu_gsh);
     WHBGfxInitShaderAttribute(&gbaGroup, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
     WHBGfxInitShaderAttribute(&gbaGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
@@ -1843,6 +1886,10 @@ int runUi(int, void *) {
     // Make a blank high-res 3D texture for screens without one, so their native 3D shows
     static uint32_t blank = 0;
     ConsoleUI::blankHiRes = ConsoleUI::createTexture(&blank, 1, 1);
+    // And a source for captures of the 3D engine's output, with bit 26 marking 3D in its top byte, which this
+    // texture's channel order reads from the word's lowest
+    static uint32_t all3D = 0x00000004;
+    ConsoleUI::allSource3D = ConsoleUI::createTexture(&all3D, 1, 1);
     initCompose();
 
     // Initialize the position buffer

@@ -111,6 +111,10 @@ void *ConsoleUI::hiResTexture;
 void *ConsoleUI::blankHiRes;
 int ConsoleUI::hiResScreens;
 int ConsoleUI::hiResShift;
+CaptureOut ConsoleUI::captureData;
+void *ConsoleUI::hiResCaptureTexture;
+void *ConsoleUI::captureSourceTexture;
+void *ConsoleUI::allSource3D;
 uint32_t *ConsoleUI::packedData;
 uint32_t *ConsoleUI::gbaPackedData;
 void *ConsoleUI::composed[2];
@@ -561,6 +565,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         HB_SET(HB_UI_STAGE, 1);
         HB_TIMER(hbGetFrame);
         uint32_t *hiRes = nullptr;
+        CaptureOut captured;
         int screens3D = 0;
         int shift3D = 0;
         bool alternate = ghost && !compose && !composeGba; // Screens built on the GPU keep their last ones themselves
@@ -573,7 +578,8 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 #else
         uint32_t **takePacked = (compose || composeGba) ? &packed : nullptr;
 #endif
-        bool newFrame = core->gpu.getFrame(out, gbaMode, hiRes3D ? &hiRes : nullptr, &screens3D, takePacked, &shift3D);
+        bool newFrame = core->gpu.getFrame(out, gbaMode, hiRes3D ? &hiRes : nullptr, &screens3D, takePacked, &shift3D,
+            &captured);
         HB_ADD_US(HB_UI_CONVERT_US, hbConvert);
 #ifdef FRAME_LOG
         FrameLog::uiFrame(newFrame ? core->gpu.lastFrameId : 0);
@@ -651,14 +657,32 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             FrameCapture::state.store(3);
         }
 #endif
-        // Replace the high-res 3D frame with a new one, or drop it when it's not used
+        // Replace the high-res 3D frames with new ones, or drop them when they're not used
         if (newFrame || !hiRes3D) {
             if (hiResTexture) destroyHiResTexture(hiResTexture);
+            destroyHiResTexture(hiResCaptureTexture);
+            destroyHiResTexture(captureSourceTexture);
+            uint32_t *lastHiRes = hiResData;
             Gpu::freeHiRes3D(hiResData);
+            Gpu::freeHiRes3D(captureData.hiRes);
+            Gpu::freeHiRes3D(captureData.source);
             hiResData = hiRes;
             hiResScreens = screens3D;
             hiResShift = shift3D;
+            captureData = captured;
             hiResTexture = hiRes3D ? createHiResTexture(hiRes) : nullptr;
+            // A capture's frame is usually the last frame's 3D, flushed when it was shown, or this frame's, flushed just now
+            // Its source is the last frame, which was flushed when it was shown too; engine A's half of it says which
+            // pixels the capture had 3D on, or every pixel did when it has none
+            hiResCaptureTexture = (hiRes3D && captured.hiRes) ? createHiResTexture(captured.hiRes,
+                captured.hiRes != lastHiRes && captured.hiRes != hiRes) : nullptr;
+            captureSourceTexture = !hiResCaptureTexture ? nullptr : !captured.source ? allSource3D :
+                createPackedTexture(&captured.source[captured.sourceHalf * 256 * 192], 256, 192, captured.source != packedData);
+            if (hiResCaptureTexture && !captureSourceTexture) {
+                // Without its source, the capture's pixels can't be told apart, so they're shown at the DS's resolution
+                destroyHiResTexture(hiResCaptureTexture);
+                hiResCaptureTexture = nullptr;
+            }
         }
         HB_ADD_US(HB_UI_GETFRAME_US, hbGetFrame);
         if (update) HB_INC(HB_UI_NEW_FRAMES);
@@ -745,7 +769,8 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
         HB_SET(HB_UI_STAGE, 3);
         // Build the screens at twice the size once for each new frame
         if (compose && (update || !composed[0] || composedHigh != composeHigh))
-            composeScreens(topTexture, botTexture, hiResTexture, hiResScreens, hiResShift, texPacked, composeHigh);
+            composeScreens(topTexture, botTexture, hiResTexture, hiResScreens, hiResShift, texPacked, composeHigh,
+                hiResCaptureTexture, captureData.shift, captureSourceTexture);
         if (composeGba && (update || !composed[0] || composedHigh))
             composeGbaScreen(gbaTexture, gbaTexPacked);
 #if defined(HEARTBEAT) && defined(GPU_TIMELINE)
@@ -1200,9 +1225,15 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
     if (lastBotTexture) destroyTexture(lastBotTexture);
     if (lastGbaTexture) destroyTexture(lastGbaTexture);
     if (hiResTexture) destroyHiResTexture(hiResTexture);
+    destroyHiResTexture(hiResCaptureTexture);
+    destroyHiResTexture(captureSourceTexture);
     Gpu::freeHiRes3D(hiResData);
+    Gpu::freeHiRes3D(captureData.hiRes);
+    Gpu::freeHiRes3D(captureData.source);
     hiResTexture = nullptr;
+    hiResCaptureTexture = captureSourceTexture = nullptr;
     hiResData = nullptr;
+    captureData = CaptureOut();
     screenFrame = framebuffer;
     lastFrame = nullptr;
 }

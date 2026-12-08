@@ -41,6 +41,15 @@
 
 class Core;
 
+// A capture's high-res 3D frame, for pixels another screen shows from it, which getFrame hands over with bit 27 set
+// on them; for a capture of engine A's output, only pixels that showed 3D there are, which source has with bit 26
+struct CaptureOut {
+    uint32_t *hiRes = nullptr; // Freed with freeHiRes3D, like source
+    int shift = 0; // How many DS pixels across the high-res frame is read
+    uint32_t *source = nullptr; // The frame engine A's output was in, or null if every pixel came from 3D
+    int sourceHalf = 0; // Which half of the source frame has engine A's lines: 0 for the top
+};
+
 class Gpu {
     friend class Core;
 public:
@@ -53,7 +62,7 @@ public:
     void loadState(FILE *file, uint32_t version);
 
     bool getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D = nullptr, int *screens3D = nullptr,
-        uint32_t **packed = nullptr, int *shift3D = nullptr);
+        uint32_t **packed = nullptr, int *shift3D = nullptr, CaptureOut *captured = nullptr);
     uint32_t frameNumber = 0; // Frames finished, counting ones that weren't queued, to number frames
     uint32_t lastFrameId = 0; // The number of the frame getFrame last gave
     bool frontendGhosting = false; // Whether the caller averages frames itself for ghosting, so getFrame doesn't
@@ -64,6 +73,17 @@ public:
     static uint32_t rgb5ToRgb8(uint32_t color);
     static uint32_t rgb6ToRgb8(uint32_t color);
     void invalidate3D() { dirty3D |= BIT(0); }
+    bool marksCapture() { return capture.mark; }
+
+    uint32_t captureTag(int line, int x, const uint8_t *row) {
+        // Get the tag for engine B pixels from a run of VRAM starting at row, drawn from X across this scanline, if it's
+        // where the last capture put this scanline's pixels from there on; the high-res frame shows those pixels
+        const uint8_t *captured = captures[capture.current ^ 1].rows[line];
+        if (!row || !captured || uintptr_t(row) != uintptr_t(captured) + x * 2) return 0;
+        if (!marked.shown.load(std::memory_order_relaxed))
+            marked.shown.store(true, std::memory_order_relaxed);
+        return BIT(27);
+    }
 
     void gbaScanline240();
     void gbaScanline308();
@@ -90,6 +110,7 @@ private:
         uint32_t *hiRes3D = nullptr;
         int screens3D = 0; // The screens engine A's lines went to, so the high-res 3D goes over them: bit 0 for the top
         int shift3D = 0; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
+        CaptureOut captured; // The high-res 3D of a capture the other screen shows, on pixels with bit 27
         uint32_t id = 0; // The frame's number
     };
 
@@ -159,6 +180,38 @@ private:
     bool fastStep(int engine);
     bool fastEntry(int engine);
     bool captureLine(uint32_t cnt, int line, const uint32_t *rawLine, bool directOnly);
+    void markHiResCapture(Buffers &buffers, bool mixed, bool swapped);
+    void dropCapture();
+    void noteCapture(uint32_t cnt, int line, int width, const uint8_t *dst);
     bool usesFifo();
     void runFifoLine(int line);
+
+    // With high-res 3D, games that show 3D on both screens draw it on one screen at a time, capturing it to show on the
+    // other screen while the 3D engine draws the next; so captures don't show at native size there, each frame's
+    // captured scanlines keep where they went in VRAM, and the high-res 3D frame of their frame is kept; engine B
+    // pixels from those rows, shown where they were captured, show that high-res frame
+    // These are last in the class so the rest keeps its place, and each part is written by one thread, padded apart so
+    // the threads on other cores reading it don't lose their cached copies whenever another part is written
+    struct CaptureFrame {
+        const uint8_t *rows[192] = {}; // Where each scanline was captured to, written by the thread that captures
+        bool from3D = false; // Whether the capture was of the 3D engine's output, or else engine A's
+        bool any = false;
+        uint8_t padding[64] = {};
+    };
+    uint8_t capturePadding[64] = {};
+    CaptureFrame captures[2]; // The one being written this frame, then the last one, which engine B reads
+    void clearCapture(CaptureFrame &frame);
+    struct {
+        bool mark = false; // Whether engine B tags pixels showing the last capture's 3D, see captureTag
+        int current = 0; // The capture being written this frame; the other is the last one
+        uint32_t *hiRes = nullptr; // The last capture's high-res 3D frame
+        int shift = 0; // How many DS pixels across that frame is read
+        uint32_t *source = nullptr; // For a capture of engine A's output, the frame with that output, or null for 3D
+        int sourceHalf = 0; // Which half of that frame has engine A's lines
+        uint8_t padding[64] = {};
+    } capture; // Written by the emulator at the end of each frame
+    struct {
+        std::atomic<bool> shown{false}; // Whether engine B showed the last capture this frame
+        uint8_t padding[64] = {};
+    } marked; // Written by engine B's thread
 };
