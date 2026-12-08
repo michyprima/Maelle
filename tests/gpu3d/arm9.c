@@ -2,6 +2,9 @@
 #include "../rom/rom.h"
 #include "../rom/font.h"
 #include "scene.h"
+#ifndef SCENE_SWAP
+#define SCENE_SWAP 2 // Scenes from before it was saved are W-buffered
+#endif
 
 #define DISPCNT REG32(0x04000000)
 #define DISPCAPCNT REG32(0x04000064)
@@ -116,7 +119,7 @@ static void drawScene(int which) {
         }
         REG32(0x04000504) = 0;
     }
-    REG32(0x04000540) = 2; // Swap buffers, with W-buffering as the game has it
+    REG32(0x04000540) = SCENE_SWAP; // Swap buffers, with the game's W-buffering and sorting
 }
 
 static int brightness(unsigned short c) { return (c & 0x1F) + ((c >> 5) & 0x1F) + ((c >> 10) & 0x1F); }
@@ -161,6 +164,9 @@ static void show(int which, int zoom, const char *saved, int savedColor) {
     const unsigned short *image = &IMAGES[which * 256 * 192];
     int fromX = streakX[which] - 28, fromY = streakY[which] - 16;
     if (!streaks[which]) { fromX = 64; fromY = 99; }
+#ifdef SCENE_ZOOM_X
+    fromX = SCENE_ZOOM_X; fromY = SCENE_ZOOM_Y; // A spot the scene was made to look at
+#endif
     if (fromX < 0) fromX = 0;
     if (fromX > 256 - 64) fromX = 256 - 64;
     if (fromY < 0) fromY = 0;

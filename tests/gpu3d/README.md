@@ -11,7 +11,7 @@ Copy `build/maelle-3d.nds` to a flashcart and start it. After a moment it shows 
 | Button | What it does |
 |---|---|
 | A | Next scene |
-| B | Zoom in 4 times, on the first streak if there is one |
+| B | Zoom in 4 times, on the spot the scene was made with, or else the first streak if there is one |
 
 | Scene | Drawn with |
 |---|---|
@@ -36,11 +36,14 @@ tests/gpu3d/compare.py maelle-3d.bin <from Maelle> <folder for images>
 ## Building it
 
 ```
-tests/gpu3d/build.sh <any DS ROM, for the logo> [polygon dump]
+tests/gpu3d/build.sh <any DS ROM, for the logo> [polygon dump] [marked] [zoom=X,Y]
 ```
 
 It needs devkitARM and devkitPro's `libfat-gba`. Without a dump, it keeps the current `scene.h`. A dump comes from the Mac harness,
-recording each polygon as `gen_scene.py` describes.
+recording each polygon as `gen_scene.py` describes. `marked` also keeps solid polygons whose texture makes them translucent,
+such as shadows, drawing them red at alpha 30, so they're drawn after the solid ones as in the game and where they pass the
+depth test shows red. `zoom=X,Y` makes B zoom on the 64x48 pixels from there. Pokémon Black 2's door scene was built with
+`marked zoom=3,84`; on a DSi it was run from TWiLight, which gives homebrew neither DLDI nor a save chip, so it takes photos.
 
 ## How it replays them
 
