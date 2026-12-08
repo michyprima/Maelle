@@ -113,6 +113,8 @@ way is compared with the first. Options are:
   instead, such as a state from the console: those are big-endian, and every value is byte-swapped as it's read, by its
   type, with the field sizes of structures saved whole listed in `stateLayout`. The system files must be the ones the
   console has, since a state can stop a CPU inside the BIOS
+- `melondump=file` with `state=`, in DS mode, to save the machine right after the state loads, for `tests/melonds` to carry
+  on from in melonDS
 
 A run also ends early when the DSi asks to be reset, as it does to go back to its menu, since the harness can't start a new
 core; it prints the frame, and the NAND and SD images keep what was written.

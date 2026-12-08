@@ -19,7 +19,9 @@
 #include <vector>
 
 #define private public
+#define protected public
 #include "core.h"
+#undef protected
 #undef private
 #include "settings.h"
 
@@ -618,10 +620,88 @@ const char *stateLayout(const char *type) {
     return nullptr;
 }
 
+
+// Write the machine's state for tests/melonds's driver to carry on from in melonDS, as plain little-endian values in an
+// order the driver reads them back in; see its README
+static void melonDump(Core *core, const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) fatal("can't write %s", path);
+    auto w = [&](const void *d, size_t n) { fwrite(d, 1, n, f); };
+    auto w32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
+    Memory &m = core->memory;
+    w(m.ram, 0x400000); w(m.wram, 0x8000); w32(m.wramCnt); w(m.wram7, 0x10000);
+    w(m.instrTcm, 0x8000); w(m.dataTcm, 0x4000);
+    w(m.vramA, 0x20000); w(m.vramB, 0x20000); w(m.vramC, 0x20000); w(m.vramD, 0x20000); w(m.vramE, 0x10000);
+    w(m.vramF, 0x4000); w(m.vramG, 0x4000); w(m.vramH, 0x8000); w(m.vramI, 0x4000);
+    for (int i = 0; i < 9; i++) w32(m.vramCnt[i]);
+    w(m.palette, 0x800); w(m.oam, 0x800);
+    for (int c = 0; c < 2; c++) {
+        Interpreter &a = core->interpreter[c];
+        w(a.registersUsr, 64); w(a.registersFiq, 28); w(a.registersSvc, 8); w(a.registersAbt, 8); w(a.registersIrq, 8);
+        w(a.registersUnd, 8);
+        w32(a.cpsr); w32(a.spsrFiq); w32(a.spsrSvc); w32(a.spsrAbt); w32(a.spsrIrq); w32(a.spsrUnd);
+        w32(a.halted); w32(a.ime); w32((uint32_t)a.ie); w32((uint32_t)a.irf);
+        w32(*a.registers[15] - ((a.cpsr & BIT(5)) ? 2 : 4)); // The next instruction to run, the pipeline's first
+        w32(a.pipeline[0]); w32(a.pipeline[1]);
+        Timers &t = core->timers[c];
+        for (int i = 0; i < 4; i++) { w32(t.readTmCntL(i)); w32(t.tmCntL[i]); w32(t.tmCntH[i]); }
+        Dma &d = core->dma[c];
+        for (int i = 0; i < 4; i++) { w32(d.dmaSad[i]); w32(d.dmaDad[i]); w32(d.dmaCnt[i]); }
+        w32(core->ipc.ipcSync[c]); w32(core->ipc.ipcFifoCnt[c]); w32(core->ipc.ipcFifoRecv[c]);
+        w32(core->ipc.fifos[c].size()); for (uint32_t v: core->ipc.fifos[c]) w32(v);
+    }
+    // 2D engines as register writes
+    for (int e = 0; e < 2; e++) {
+        Gpu2D &g = core->gpu2D[e];
+        w32(g.dispCnt); for (int i = 0; i < 4; i++) w32(g.bgCnt[i]);
+        for (int i = 0; i < 4; i++) { w32(g.bgHOfs[i]); w32(g.bgVOfs[i]); }
+        for (int i = 0; i < 2; i++) { w32(g.bgPA[i]); w32(g.bgPB[i]); w32(g.bgPC[i]); w32(g.bgPD[i]); w32(g.bgX[i]); w32(g.bgY[i]); }
+        for (int i = 0; i < 2; i++) { w32(g.winX1[i]); w32(g.winX2[i]); w32(g.winY1[i]); w32(g.winY2[i]); }
+        w32(g.winIn); w32(g.winOut); w32(g.mosaic); w32(g.bldCnt); w32(g.bldAlpha); w32(g.bldY); w32(g.masterBright);
+    }
+    w32(core->gpu.dispCapCnt); w32(core->gpu.powCnt1);
+    w32(m.read<uint16_t>(false, 0x4000204, false)); // EXMEMCNT
+    w32(m.read<uint16_t>(false, 0x4000132, false)); w32(m.read<uint16_t>(true, 0x4000132, false)); // KEYCNT
+    // 3D
+    Gpu3DRenderer &r = core->gpu3DRenderer;
+    w32(r.disp3DCnt); w32(r.clearColor); w32(r.clearDepth); w32(r.fogColor); w32(r.fogOffset); w32(r.alphaTestRef);
+    for (int i = 0; i < 32; i++) w32(r.toonTable[i]);
+    for (int i = 0; i < 8; i++) w32(r.edgeColor[i]);
+    for (int i = 0; i < 32; i++) w32(r.fogTable[i]);
+    Gpu3D &g3 = core->gpu3D;
+    w32(g3.gxStat); w32(g3.mtx.mode);
+    w(g3.mtx.projection.data, 64); w(g3.mtx.projectionStack.data, 64);
+    w(g3.mtx.coordinate.data, 64); for (int i = 0; i < 32; i++) w(g3.mtx.coordinateStack[i].data, 64);
+    w(g3.mtx.direction.data, 64); for (int i = 0; i < 32; i++) w(g3.mtx.directionStack[i].data, 64);
+    w(g3.mtx.texture.data, 64); w(g3.mtx.textureStack.data, 64);
+    uint16_t *vp = g3.viewport; // Back to the VIEWPORT parameter it came from: x1, y1, x2, y2 with y counted from the bottom
+    w32((vp[0] & 0xFF) | ((191 - (vp[1] + vp[3] - 1)) & 0xFF) << 8 | ((vp[0] + vp[2] - 1) & 0xFF) << 16 | ((191 - vp[1]) & 0xFF) << 24);
+    w32(g3.polygonAttr);
+    // SPU
+    Spu &sp = core->spu;
+    for (int i = 0; i < 16; i++) { w32(sp.soundCnt[i]); w32(sp.soundSad[i]); w32(sp.soundTmr[i]); w32(sp.soundPnt[i]); w32(sp.soundLen[i]); }
+    w32(sp.mainSoundCnt); w32(sp.soundBias);
+    // Save
+    int size = core->cartridgeNds.saveSize; w32(size > 0 ? size : 0); if (size > 0) w(core->cartridgeNds.save, size);
+    // More I/O, as (cpu, address, size, value) up to a zero size
+    struct Io { int cpu; uint32_t addr; int size; };
+    Io ios[] = { {0, 0x4000004, 2}, {1, 0x4000004, 2}, {1, 0x4000304, 2}, {1, 0x4000134, 2}, {1, 0x40001C0, 2},
+        {0, 0x40001A0, 2}, {1, 0x40001A0, 2},
+        {0, 0x4000290, 4}, {0, 0x4000294, 4}, {0, 0x4000298, 4}, {0, 0x400029C, 4}, {0, 0x4000280, 2},
+        {0, 0x40002B8, 4}, {0, 0x40002BC, 4}, {0, 0x40002B0, 2} };
+    for (Io &io: ios) {
+        uint32_t v = io.size == 2 ? m.read<uint16_t>(io.cpu, io.addr, false) : m.read<uint32_t>(io.cpu, io.addr, false);
+        w32(io.cpu); w32(io.addr); w32(io.size); w32(v);
+    }
+    w32(0); w32(0); w32(0); w32(0);
+    w32(0x4D454C4F);
+    fclose(f);
+}
+
 int main(int argc, char **argv) {
     if (argc < 5) {
         printf("Usage: game <system files folder> <NDS or GBA ROM, or - for none> <interp|portable|native|clear|set> <frames> [fast] [dsi] [firmware] [press=N] "
-            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [state=save:load] [statefile=path] [headphones=N] [lid=close:open] [results=path] [ram=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
+            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [state=save:load] [statefile=path] [headphones=N] [lid=close:open] [results=path] [ram=path] [melondump=path] [dump=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [wifi] [realtime] [live] [window] [input] [exact] [highres] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
         return 2;
     }
     std::string files = argv[1], mode = argv[3];
@@ -631,7 +711,7 @@ int main(int argc, char **argv) {
     bool fast = false, dsi = false, firmware = false, window = false, wifi = false, realtime = false, input = false;
     bool threads = false, worker3D = false, stress = false, audio = false, highRes = false;
     bool ring = false;
-    std::string ppm, results, ramFile, wav, ringWav, sdImage, romtest, stateFile, keepRam, resetRam;
+    std::string ppm, results, ramFile, wav, ringWav, sdImage, romtest, stateFile, keepRam, resetRam, melonFile;
     std::map<int, int> late; // Frames the console would take longer than a refresh over, and how many refreshes they take
     struct Dump { uint32_t address, size; std::string path; };
     std::vector<Dump> dumps;
@@ -678,6 +758,7 @@ int main(int argc, char **argv) {
         else if (arg.rfind("statefile=", 0) == 0) stateFile = arg.substr(10); // A state to load at state's load frame instead
         else if (arg.rfind("results=", 0) == 0) results = arg.substr(8);
         else if (arg.rfind("ram=", 0) == 0) ramFile = arg.substr(4);
+        else if (arg.rfind("melondump=", 0) == 0) melonFile = arg.substr(10); // The machine for melonDS after loading a state
         else if (arg.rfind("dump=", 0) == 0) { // Save memory as the ARM7 sees it at the end, as address:size:path in hex
             size_t c1 = arg.find(':'), c2 = arg.find(':', c1 + 1);
             dumps.push_back({ (uint32_t)strtoul(arg.c_str() + 5, nullptr, 16),
@@ -781,6 +862,8 @@ int main(int argc, char **argv) {
 #else
     if (!romtest.empty()) fatal("romtest needs JIT_TEST_CFLAGS=-DROM_TEST");
 #endif
+    // The dump is of a DS, taken when a state loads, since that's the moment it's for
+    if (!melonFile.empty() && (stateLoad < 0 || dsi)) fatal("melondump= needs state= and DS mode");
     if (!resetRam.empty()) {
         // The main RAM a DSi reset kept, which starts the core from the DSi menu as the console's frontend does
         FILE *file = fopen(resetRam.c_str(), "rb");
@@ -973,6 +1056,7 @@ int main(int argc, char **argv) {
             }
             printf("state loaded at frame %d: %d\n", i, core->saveStates.loadState());
             stateSwap = false;
+            if (!melonFile.empty()) melonDump(core, melonFile.c_str());
         }
         do core->runCore(); while (!core->frameEnded.exchange(false));
         if (ring) {
