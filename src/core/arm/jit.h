@@ -143,6 +143,15 @@ struct JitPage {
     bool saturated = false;
     uint16_t overwrites = 0; // Writes over its code since the page last got code
     uint8_t cleared = 0; // Times its code was dropped for being overwritten, which makes that take more writes
+    bool patched = false; // Whether any of its halfwords are left to the interpreter, see notePatch
+    uint32_t patchedBits[0x1000 / 64] = {}; // Those halfwords, as a bit each
+};
+
+// A place in code that writes went over, and how many times in the frame they did, see notePatch
+struct JitPatch {
+    uintptr_t word = 0;
+    uint32_t frame = 0;
+    uint32_t count = 0;
 };
 
 // Host memory that code is compiled from, and whether code there can be overwritten
@@ -223,6 +232,10 @@ private:
     // Blocks can be invalidated while running, so they're deleted later
     std::vector<JitBlock*> graveyard;
     std::vector<JitBlock*> hitBlocks; // Blocks a write overlaps, kept to avoid allocating for every write
+    static const int PATCH_SIZE = 64;
+    JitPatch patches[PATCH_SIZE] = {}; // Places recently written over, by low bits of their word's address
+    void notePatch(JitPage &p, uint8_t *host, int size);
+    static bool isPatched(const JitPage &p, uint8_t *host, int size);
     bool running = false;
 
     // Generated code, starting with shared entry, exit, dispatch and per-instruction routines

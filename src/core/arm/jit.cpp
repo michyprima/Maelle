@@ -325,6 +325,7 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
     uint8_t *ptr = host;
     JitInstr decoded[MAX_INSTRS];
     int count = 0;
+    const JitPage *patched = (page >= 0 && pages[page].patched) ? &pages[page] : nullptr;
 
     // A routine that can run natively is a single instruction, covering all its code so writes there still reach the block
     if (hle >= 0) {
@@ -334,6 +335,8 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index) {
         ptr = pageEnd = host + HleMath::size(hle);
     }
     while (!block->code && ptr < pageEnd && count < MAX_INSTRS) {
+        // The block ends before an instruction that keeps being patched, which the interpreter runs instead
+        if (patched && count > 0 && isPatched(*patched, ptr, step)) break;
         JitInstr &instr = decoded[count++];
         if (thumb) {
             instr.opcode = readLsb<uint16_t>(ptr);
@@ -645,6 +648,7 @@ bool Jit::writeCode(uint8_t *host, int size) {
     // Code that overwrites its own page would keep compiling itself again, so each time takes twice as many writes,
     // until it's more than a page can hold and blocks only go when they're overwritten
     if (overlap) {
+        notePatch(p, host, size);
         bool clear = ++p.overwrites >= (8 << p.cleared);
         if (clear) {
             p.overwrites = 0;
@@ -658,6 +662,32 @@ bool Jit::writeCode(uint8_t *host, int size) {
             retire(hitBlocks[i]);
     }
     return !p.blocks.empty();
+}
+
+void Jit::notePatch(JitPage &p, uint8_t *host, int size) {
+    // Code that patches one of its own instructions over and over would be compiled again after every write, as Golden
+    // Sun: Dark Dawn's title screen does, switching an instruction in ITCM between a branch and a move dozens of times a
+    // frame; once the same word is written over 8 times in a frame, it's left to the interpreter, so blocks stop before
+    // it and writes there have no code to drop. Loading code over old code writes each word once, so it's not affected
+    uintptr_t word = uintptr_t(host) & ~3;
+    JitPatch &patch = patches[(word >> 2) & (PATCH_SIZE - 1)];
+    uint32_t frame = core->gpu.frameNumber;
+    if (patch.word != word || patch.frame != frame) {
+        patch.word = word;
+        patch.frame = frame;
+        patch.count = 0;
+    }
+    if (++patch.count < 8) return;
+    for (uintptr_t half = uintptr_t(host) & ~1; half < uintptr_t(host) + size; half += 2)
+        p.patchedBits[(half & 0xFFF) >> 6] |= BIT(((half & 0xFFF) >> 1) & 31);
+    p.patched = true;
+}
+
+bool Jit::isPatched(const JitPage &p, uint8_t *host, int size) {
+    // Check if any halfword of an instruction is left to the interpreter
+    for (uintptr_t half = uintptr_t(host); half < uintptr_t(host) + size; half += 2)
+        if (p.patchedBits[(half & 0xFFF) >> 6] & BIT(((half & 0xFFF) >> 1) & 31)) return true;
+    return false;
 }
 
 bool Jit::run(const uint32_t *limit) {
@@ -719,6 +749,10 @@ bool Jit::run(const uint32_t *limit) {
     // start over if that didn't work
     JitBlock *block = table[index];
     if (!block || block->address != address || block->thumb != thumb) {
+        // An instruction that keeps being patched is run by the interpreter, see notePatch
+        int page = pageIndex(host);
+        if (page >= 0 && pages[page].patched && isPatched(pages[page], host, thumb ? 2 : 4))
+            return false;
         if (codeFull()) {
             evictChunk();
             if (codeFull()) {
