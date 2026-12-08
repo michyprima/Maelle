@@ -23,13 +23,15 @@ mkdir -p "$build/obj"
 # being written over, which makes runs much slower. JIT_TEST_UNICORN can give another Unicorn source folder, built in build/
 rev=2a05c41831c678c22b2c6de471aae15b1cfc9ae3
 uni=${JIT_TEST_UNICORN:-$base-unicorn-${rev:0:7}}
-if ! ls "$uni"/build/libunicorn.* > /dev/null 2>&1; then
+# macOS deletes files in $TMPDIR that haven't been used for a few days, which can leave the headers missing, so check those too
+built() { ls "$uni"/build/libunicorn.* > /dev/null 2>&1 && [ -f "$uni/include/unicorn/platform.h" ]; }
+if ! built; then
     [ -z "$JIT_TEST_UNICORN" ] || { echo "no Unicorn build in $uni/build"; exit 1; }
 
     # Runs started together, like bench.sh's, take turns here, so only the first one builds it
     until mkdir "$uni.lock" 2> /dev/null; do sleep 1; done
     trap 'rmdir "$uni.lock"' EXIT
-    if ! ls "$uni"/build/libunicorn.* > /dev/null 2>&1; then
+    if ! built; then
         echo "Building Unicorn, once"
         rm -rf "$uni.new"; mkdir -p "$uni.new"
         curl -sfL "https://github.com/unicorn-engine/unicorn/archive/$rev.tar.gz" | tar -xz -C "$uni.new" --strip-components 1
