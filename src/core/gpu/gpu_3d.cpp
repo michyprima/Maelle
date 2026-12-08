@@ -773,7 +773,10 @@ void Gpu3D::processVertices() {
         if (verticesIn[i].w != 0) {
             verticesIn[i].x = (( (int64_t)verticesIn[i].x + verticesIn[i].w) * w / (verticesIn[i].w * 2) + x) & xMask;
             verticesIn[i].y = ((-(int64_t)verticesIn[i].y + verticesIn[i].w) * h / (verticesIn[i].w * 2) + y) & yMask;
-            verticesIn[i].z = (((((int64_t)verticesIn[i].z << 14) / verticesIn[i].w) + 0x3FFF) << 9);
+            // Depths are kept to the 24-bit range, as melonDS does: a vertex on the near plane can land just below 0,
+            // and an unsigned depth there would wrap when interpolated along an edge to a vertex in front of it
+            int64_t z = (((((int64_t)verticesIn[i].z << 14) / verticesIn[i].w) + 0x3FFF) << 9);
+            verticesIn[i].z = std::max<int64_t>(0, std::min<int64_t>(z, 0xFFFFFF));
         }
     }
 
