@@ -734,6 +734,7 @@ void CartridgeNds::loadState(FILE *file, uint32_t version) {
         writeEnable = false;
         writeProtect = 0;
     }
+    halfKbGuess = false;
 
     // Don't overwrite the save file right away; wait until it's modified
     saveDirty = false;
@@ -1307,7 +1308,11 @@ void CartridgeNds::deselectAuxSpi(bool cpu) {
     // Writing has to be enabled again after each write, program or erase (GBATEK)
     if (auxWriteCount[cpu] > 0) {
         switch (auxCommand[cpu]) {
-        case 0x01: case 0x02: case 0x0A: case 0xDB: case 0xD8:
+        case 0x02: case 0x0A:
+            // A first write that fits in a page confirms a guessed EEPROM 0.5KB
+            if (saveSize == 0x200) halfKbGuess = false;
+            // Fall through
+        case 0x01: case 0xDB: case 0xD8:
             writeEnable = false;
             break;
         }
@@ -1375,9 +1380,13 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 auxSpiData[cpu] = 0xFF;
                 // Only EEPROM 0.5KB has a 1 byte address, so a read that ends after it with 1 data byte must be from one
                 // Other types need more address bytes, so a read that short would get no data from them
+                // Some games probe with reads of every length on any chip, though, and a blank chip answers all of them
+                // the same (Bejeweled 3 and Twist on 64KB EEPROM, SpongeBob's Atlantis SquarePantis on 0.5KB), so
+                // this stays a guess until the first write shows the page size
                 if (auxWriteCount[cpu] == 2 && !(auxSpiCnt[cpu] & BIT(6))) {
                     LOG_INFO("Detected EEPROM 0.5KB save type\n");
                     resizeSave(0x200, false);
+                    halfKbGuess = true;
                     break;
                 }
                 if (auxWriteCount[cpu] == 1)
@@ -1429,6 +1438,26 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 break;
 
             case 0x02: // Write to lower memory
+                if (halfKbGuess && auxWriteCount[cpu] >= 18) {
+                    // A write longer than a 16 byte page after a 1 byte address can't be for EEPROM 0.5KB, so the
+                    // guess was wrong; nothing was saved yet, so start over blank as EEPROM 64KB and replay this write
+                    LOG_INFO("Detected EEPROM 64KB save type\n");
+                    halfKbGuess = false;
+                    resizeSave(0x10000, false);
+                    mutex.lock();
+                    memset(save, 0xFF, 0x10000);
+                    mutex.unlock();
+                    uint16_t cnt = auxSpiCnt[cpu];
+                    auxSpiCnt[cpu] |= BIT(6);
+                    auxWriteCount[cpu] = 0;
+                    for (int i = 0; i < 18; i++)
+                        writeAuxSpiData(cpu, (i == 0) ? 0x02 : guessWrite[i]);
+                    auxSpiCnt[cpu] = cnt;
+                    writeAuxSpiData(cpu, value);
+                    return;
+                }
+                if (halfKbGuess)
+                    guessWrite[auxWriteCount[cpu]] = value;
                 if (auxWriteCount[cpu] < 2) {
                     // On the second write, set the 1 byte address to write to
                     auxAddress[cpu] = value;

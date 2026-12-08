@@ -235,6 +235,8 @@ private:
     uint16_t auxSpiCnt[2] = {};
     uint8_t auxSpiData[2] = {};
     bool writeEnable = false;
+    bool halfKbGuess = false;
+    uint8_t guessWrite[18] = {};
     uint8_t writeProtect = 0;
     uint32_t romCtrl[2] = {};
     uint64_t romCmdOut[2] = {};
