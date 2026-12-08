@@ -161,8 +161,10 @@ static void applyDump(NDS &nds, Reader &r) {
     r.get(g.Palette, 0x800); r.get(g.OAM, 0x800);
     nds.ARM9IOWrite8(0x4000247, wramCnt);
     for (int i = 0; i < 9; i++) nds.ARM9IOWrite8(i < 7 ? 0x4000240 + i : 0x4000241 + i, vramCnt[i]);
-    // Palette and OAM changed underneath the renderers' caches
+    // Palette and OAM changed underneath the renderers' caches,
+    // and so did VRAM, which the renderers read through flat copies updated only from the banks marked as written
     g.PaletteDirty = 0xF; g.OAMDirty = 0x3;
+    for (int i = 0; i < 9; i++) g.VRAMDirty[i].SetRange(0, 128 * 1024 / VRAMDirtyGranularity);
 
     for (int c = 0; c < 2; c++) {
         ARM &a = c ? (ARM&)nds.ARM7 : (ARM&)nds.ARM9;
