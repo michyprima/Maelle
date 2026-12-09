@@ -246,6 +246,12 @@ private:
     // How far short of half a pixel vertices are moved; on long edges, a bigger distance also takes in pixels that are
     // really outside the polygon, whose texture coordinates can then fall on the next part of the texture
     static constexpr float EDGE_BIAS = 1.0f / 256;
+    // Vertices go to the rasterizer half a step of a 1/256-pixel grid further than that. Positions there are exactly on
+    // the grid, and the divide by W can leave one a hair short, which the rasterizer appears to truncate a whole step;
+    // two polygons that meet on a 45-degree edge, whose pixel centers lie exactly on it, but split it at different
+    // points (bands do) then leave those pixels to neither, as on Golden Sun: Dark Dawn's title. Half a step further,
+    // corners still snap to the same place, but reliably; it's only for the positions, not the shaders' edge math
+    static constexpr float SNAP_SHIFT = 1.0f / 512;
     static const uint32_t MAX_EDGE_INDICES = 2048 * 10 * 2; // Enough for every edge of the most polygons
 
     WHBGfxShaderGroup groups[13];
@@ -1705,16 +1711,16 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 if (polygon->depthTestEqual) {
                     depth = wBuffer ? (minW / std::max(w - 0xFF, minW)) : (std::max(z - 0x200, 0.0f) / 0x1000000);
                     float far = wBuffer ? (minW / (w + 0xFF)) : (std::min(z + 0x200, float(0x1000000)) / 0x1000000);
-                    out.far[0] = ((x + 0.5f - EDGE_BIAS) * xScale - 1) * w;
-                    out.far[1] = (1 - (y + 0.5f - EDGE_BIAS) * yScale) * w;
+                    out.far[0] = ((x + 0.5f - EDGE_BIAS + SNAP_SHIFT) * xScale - 1) * w;
+                    out.far[1] = (1 - (y + 0.5f - EDGE_BIAS + SNAP_SHIFT) * yScale) * w;
                     out.far[2] = far * w;
                     out.far[3] = w;
                 }
                 else {
                     depth = wBuffer ? (minW / w) : (z / 0x1000000);
                 }
-                out.pos[0] = ((x + 0.5f - EDGE_BIAS) * xScale - 1) * w;
-                out.pos[1] = (1 - (y + 0.5f - EDGE_BIAS) * yScale) * w;
+                out.pos[0] = ((x + 0.5f - EDGE_BIAS + SNAP_SHIFT) * xScale - 1) * w;
+                out.pos[1] = (1 - (y + 0.5f - EDGE_BIAS + SNAP_SHIFT) * yScale) * w;
                 out.pos[2] = depth * w;
                 out.pos[3] = w;
                 out.attrib[2] = wBuffer ? 1.0f : w;
