@@ -69,6 +69,9 @@ enum MenuInputs {
     INPUT_MAX
 };
 
+struct ManualPage;
+struct ManualLayout;
+
 struct MenuTouch {
     bool pressed;
     float x, y;
@@ -284,6 +287,11 @@ private:
     static void settingsMenu();
     static void aboutMenu();
     static void syncMenu();
+    static void manualMenu();
+    static void manualPage(const std::string &target);
+    static void manualLayout(const ManualPage &page, ManualLayout &out);
+    static float manualFlow(ManualLayout &out, const std::string &text, float x, float width, float y, float size,
+        float step, uint8_t color, bool bold);
     static void drawLidText(ScreenLayout *gamepad);
     static void pauseMenu();
     static bool romLoaded() { return !ndsPath.empty() || !gbaPath.empty(); }

@@ -32,6 +32,7 @@
 #include "console_ui.h"
 #include "../../core/hle/cheat_database.h"
 #include "screen_frame.h"
+#include "manual_view.h"
 #include "version.h"
 #include <coreinit/cache.h>
 #include <coreinit/core.h>
@@ -2523,7 +2524,7 @@ void ConsoleUI::settingsMenu() {
             choiceLists.resize(settings.size() - 1);
             choiceLists.push_back(&choices);
         };
-        int nicknameIndex = -1, dnsIndex = -1, syncIndex = -1, aboutIndex = -1;
+        int nicknameIndex = -1, dnsIndex = -1, syncIndex = -1, manualIndex = -1, aboutIndex = -1;
 
         switch (tab) {
         case TAB_EMULATION:
@@ -2628,6 +2629,9 @@ void ConsoleUI::settingsMenu() {
             syncIndex = settings.size();
             settings.push_back(MenuItem("Sync Saves with DSi"));
             values.push_back({ nullptr, 0 });
+            manualIndex = settings.size();
+            settings.push_back(MenuItem("Manual"));
+            values.push_back({ nullptr, 0 });
             aboutIndex = settings.size();
             settings.push_back(MenuItem("About Maelle"));
             values.push_back({ nullptr, 0 });
@@ -2729,6 +2733,9 @@ void ConsoleUI::settingsMenu() {
             else if (index == syncIndex) {
                 syncMenu();
             }
+            else if (index == manualIndex) {
+                manualMenu();
+            }
             else if (index == aboutIndex) {
                 aboutMenu();
             }
@@ -2770,6 +2777,7 @@ void ConsoleUI::aboutMenu() {
         MenuItem("Maelle", true),
         MenuItem("Version", MAELLE_VERSION),
         MenuItem("Built", MAELLE_BUILT),
+        MenuItem("Manual", manualVersion),
         MenuItem("Based on", "NooDS by Hydr8gon"),
         MenuItem("License", "GNU GPL v3 or later"),
         MenuItem("Authors", true),

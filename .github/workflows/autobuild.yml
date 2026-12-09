@@ -36,8 +36,24 @@ jobs:
           src/ui/console/migoomba/migoomba_maelle.gba
           savesync/dsi/maelle-sync.nds
 
+  # The manual, converted from the wiki as it is now, outside the devkitPro images, where git fails
+  manual:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Convert the wiki
+      run: |
+        git clone --depth 1 https://github.com/${{ github.repository }}.wiki.git build-manual/wiki
+        python3 src/ui/console/manual.py build-manual/wiki build-manual/manual_pages.cpp
+    - name: Upload
+      uses: actions/upload-artifact@v4
+      with:
+        name: maelle-manual
+        path: build-manual/manual_pages.cpp
+
   build-wiiu:
-    needs: build-arm
+    needs: [build-arm, manual]
     runs-on: ubuntu-latest
     container: devkitpro/devkitppc:latest
     steps:
@@ -49,12 +65,17 @@ jobs:
       uses: actions/download-artifact@v4
       with:
         name: maelle-arm
+    - name: Download the manual
+      uses: actions/download-artifact@v4
+      with:
+        name: maelle-manual
+        path: build-manual
     - name: Compile
-      # The ARM parts download to their places in the tree. MiGoomba is already built, and -o keeps make from building it
-      # again, which would need libgba
+      # The ARM parts and the manual download to their places in the tree. MiGoomba is already built, and -o keeps make
+      # from building it again, which would need libgba; -o manual keeps the converted manual
       run: |
         cp savesync/dsi/maelle-sync.nds .
-        make -j$(nproc) -o migoomba VERSION=$(echo $GITHUB_SHA | cut -c1-7)
+        make -j$(nproc) -o migoomba -o manual VERSION=$(echo $GITHUB_SHA | cut -c1-7)
     - name: Upload
       uses: actions/upload-artifact@v4
       with:

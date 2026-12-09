@@ -42,6 +42,11 @@ FAADFLAGS := -g -O2 -w -ffunction-sections $(MACHDEP) -DHAVE_INTTYPES_H=1 -DHAVE
 # Its Maelle build drives GPIO pin 3 for GB rumble carts, as GBA rumble carts do
 DEVKITARM ?= $(DEVKITPRO)/devkitARM
 
+# The manual, converted from the wiki into pages built into the app, which the Manual setting shows; each build
+# updates its copy of the wiki first, or keeps the last one when offline. CI converts it in its own job and skips this
+# with -o manual
+MANUAL := build-manual
+
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 
 # The tag of this commit if it has one, otherwise its short hash; with uncommitted changes to tracked files, it's the
@@ -62,6 +67,7 @@ export LIBPATHS := $(foreach dir,$(INCS),-L$(dir)/lib)
 export VPATH := $(foreach dir,$(SRCS) $(SLIRPSRCS) $(FAAD),$(CURDIR)/$(dir)) $(foreach dir,$(DATA),$(CURDIR)/$(dir))
 export FAADINCLUDE := -I$(CURDIR)/$(FAAD)
 export MIGOOMBAGBA := $(CURDIR)/$(MIGOOMBA)/migoomba_maelle.gba
+export MANUALCPP := $(CURDIR)/$(MANUAL)/manual_pages.cpp
 export FORWARDER := $(CURDIR)/src/ui/console/forwarder
 export SLIRPINCLUDE := -I$(CURDIR)/$(SLIRP)/src -I$(CURDIR)/$(SLIRP)/glib -I$(CURDIR)/$(SLIRP)/wiiu
 export INCLUDE := $(foreach dir,$(SRCS),-I$(CURDIR)/$(dir)) $(foreach dir,$(INCS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
@@ -72,9 +78,9 @@ export FAADOFILES := $(patsubst %.c,%.o,$(notdir $(wildcard $(FAAD)/*.c)))
 BMPFILES := $(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.bmp)))
 GSHFILES := $(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.gsh)))
 export OFILES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(FAADOFILES) $(BMPFILES:.bmp=.o) $(addsuffix .o,$(GSHFILES)) \
-    migoomba_maelle.gba.o forwarder.rpx.o icon.tga.gz.o
+    migoomba_maelle.gba.o forwarder.rpx.o icon.tga.gz.o manual_pages.o
 
-.PHONY: $(BUILD) migoomba
+.PHONY: $(BUILD) migoomba manual
 all: $(BUILD)
 
 # Keep variables given on the command line, like build-wiiu-debug.sh's PowerPC CFLAGS and BUILD, out of MiGoomba's ARM build
@@ -83,7 +89,16 @@ migoomba:
 	@[ -f $(MIGOOMBA)/Makefile ] || { echo "MiGoomba is missing: run git submodule update --init"; exit 1; }
 	$(MAKE) -C $(MIGOOMBA) DEVKITARM=$(DEVKITARM) VARIANT=maelle
 
-$(BUILD): migoomba
+manual:
+	@if [ -d $(MANUAL)/wiki/.git ]; then \
+		git -C $(MANUAL)/wiki pull -q --ff-only || echo "Couldn't update the wiki, keeping the last copy"; \
+	else \
+		git clone -q --depth 1 https://github.com/michyprima/Maelle.wiki.git $(MANUAL)/wiki || \
+			echo "Couldn't fetch the wiki"; \
+	fi
+	@python3 src/ui/console/manual.py $(MANUAL)/wiki $(MANUAL)/manual_pages.cpp
+
+$(BUILD): migoomba manual
 	mkdir -p $@
 	@printf '#define MAELLE_VERSION "%s"\n#define MAELLE_BUILT "%s"\n#define MAELLE_DEV %s\n' '$(VERSION)' '$(BUILT)' \
 		'$(DEV)' > $@/version.tmp
@@ -115,6 +130,10 @@ $(FAADOFILES): %.o: %.c
 %.gsh.o: %.gsh
 	@echo $(notdir $<)
 	@$(bin2o)
+
+manual_pages.o: $(MANUALCPP)
+	@echo $(notdir $<)
+	@$(CXX) -MMD -MP -MF $(DEPSDIR)/$*.d $(CXXFLAGS) -c $< -o $@
 
 migoomba_maelle.gba.o: $(MIGOOMBAGBA)
 	@echo $(notdir $<)

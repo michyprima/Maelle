@@ -1,5 +1,6 @@
 /build-wiiu
 /build-wiiu-*/
+/build-manual/
 /maelle.elf
 /maelle.rpx
 /maelle.wuhb
