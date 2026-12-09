@@ -63,6 +63,15 @@ void Gpu3DRenderer::finishHardwareFrame() {
     while (hardwareCopyState.load() == 1) spin.pause();
 }
 
+void Gpu3DRenderer::finishSoftwareFrame() {
+    // Wait for software threads to finish the frame, which reads the output geometry until its last scanline is done;
+    // with fast 2D, nothing else waits for them before the buffers are swapped at V-blank
+    if (hardwareFrame || !activeThreads) return;
+    SpinWait spin;
+    for (int i = 0; i < (192 << resShift); i++)
+        while (ready[i].load() < 3) spin.pause();
+}
+
 void Gpu3DRenderer::finishTextureReads() {
     // Wait for the frame to stop reading textures, which a DS has done by V-count 144: a hardware renderer reads them
     // all while building the frame, and software threads as they draw each scanline

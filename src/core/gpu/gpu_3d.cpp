@@ -787,8 +787,10 @@ void Gpu3D::processVertices() {
 
 void Gpu3D::swapBuffers() {
     // The hardware renderer may still read the output geometry even if the 2D engine didn't use its scanlines
-    // Finish it before the swap makes those buffers available for new geometry and V-blank uploads
+    // Finish it before the swap makes those buffers available for new geometry and V-blank uploads, and the same for
+    // software threads, which can still be drawing the last scanlines when the emulator gets to V-blank
     core->gpu3DRenderer.finishHardwareFrame();
+    core->gpu3DRenderer.finishSoftwareFrame();
     // Process final vertices and reset the count, after any queued commands have run
     sync();
     processVertices();

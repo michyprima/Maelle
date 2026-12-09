@@ -96,6 +96,7 @@ public:
     void hardwareCopyStarted() { hardwareCopyState.store(1); }
     void hardwareCopyDone() { hardwareCopyState.store(2); }
     void hardwareReadsDone() { hardwareReading.store(false); }
+    void finishSoftwareFrame();
     uint32_t *takeHardwareCopy();
     uint32_t *reuseHardwareCopy();
     void forgetHardwareRows(int first, int count);
