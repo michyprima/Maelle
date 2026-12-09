@@ -2201,6 +2201,7 @@ bool ConsoleUI::fileBrowser() {
     int index = 0;
     bool selectLast = (startup && selectLastRom == 1) || selectLastRom == 2;
     startup = false;
+    std::string selectFolder; // The folder just left by going back, selected in its parent
     while (true) {
         // Open the current directory to list files from, keeping other file access out until the list is built, like
         // a ROM still loading in the background
@@ -2283,6 +2284,11 @@ bool ConsoleUI::fileBrowser() {
                 if (curPath + "/" + files[i].file == lastRom) index = i;
             selectLast = false;
         }
+        if (!selectFolder.empty()) {
+            for (int i = 0; i < (int)files.size(); i++)
+                if (files[i].file == selectFolder && files[i].iconTex == folderTextures[menuTheme]) index = i;
+            selectFolder.clear();
+        }
 
         // Create the file browser menu
         // The folder shown in the top right is filled in when it's the one the browser starts in, which Y makes it
@@ -2347,6 +2353,7 @@ bool ConsoleUI::fileBrowser() {
         else if (pressed & defaultKeys[INPUT_B]) {
             // Navigate to the previous directory, or back to the pause menu from the top if a game is paused
             if (curPath != basePath) {
+                selectFolder = curPath.substr(curPath.rfind("/") + 1);
                 curPath = curPath.substr(0, curPath.rfind("/"));
                 index = 0;
             }
