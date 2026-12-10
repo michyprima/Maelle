@@ -11,8 +11,12 @@ mkdir -p "$build/obj"
 
 # Get the Unicorn PowerPC emulator once
 base=${JIT_TEST_BUILD:-${TMPDIR:-/tmp}/maelle-jit-test}
-if [ ! -d "$base/venv" ]; then python3 -m venv "$base/venv"; "$base/venv/bin/pip" install -q unicorn; fi
-uni=$(ls -d "$base"/venv/lib/python*/site-packages/unicorn)
+# macOS deletes files in $TMPDIR that haven't been used for a few days, which can leave the headers missing, so check those too
+uni=$(ls -d "$base"/venv/lib/python*/site-packages/unicorn 2> /dev/null)
+if [ ! -f "$uni/include/unicorn/platform.h" ]; then
+    rm -rf "$base/venv"; python3 -m venv "$base/venv"; "$base/venv/bin/pip" install -q unicorn
+    uni=$(ls -d "$base"/venv/lib/python*/site-packages/unicorn)
+fi
 
 # Build from a changed copy of the core, only compiling what's different
 rm -rf "$build/new"; mkdir -p "$build/new"; cp -R "$here/../../src/core/" "$build/new/"
