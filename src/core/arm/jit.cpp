@@ -887,6 +887,14 @@ uint32_t Jit::skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t c
     uint32_t test2 = 0, branch2 = 0;
     bool around = (address + 16 + ((int32_t)(branch << 8) >> 6) != address);
     if (around && !pollsAround(address, load, branch, test2, branch2)) return 0;
+
+    // Each time around has to take the same cycles, so leave it to the loop while a line of its code isn't in the code
+    // cache yet: the time around that fetches it takes longer, and skipping would land out of step with the interpreter
+    Cp15 &cp15 = core->cp15;
+    uint32_t target = address + 16 + ((int32_t)(branch << 8) >> 6);
+    if (cp15.codeCache && (cp15.codeMissing(address) || cp15.codeMissing(address + 8) ||
+            (around && (cp15.codeMissing(target) || cp15.codeMissing(target + 4)))))
+        return 0;
     uint32_t limit = next, word;
     if (reg == 0x40001A4 && core->cartridgeNds.wordNoted(word)) {
         if (int32_t(word - cycles) <= 0) return 0;
