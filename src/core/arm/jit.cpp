@@ -888,11 +888,12 @@ uint32_t Jit::skipPoll(uint32_t load, uint32_t test, uint32_t branch, uint32_t c
     bool around = (address + 16 + ((int32_t)(branch << 8) >> 6) != address);
     if (around && !pollsAround(address, load, branch, test2, branch2)) return 0;
 
-    // Each time around has to take the same cycles, so leave it to the loop while a line of its code isn't in the code
-    // cache yet: the time around that fetches it takes longer, and skipping would land out of step with the interpreter
+    // With exact timing, each time around has to take the same cycles, so leave it to the loop while a line of its code
+    // isn't in the code cache yet: the time around that fetches it takes longer, and skipping would land out of step
+    // with the interpreter; fast timing's cycles are only close anyway, and the check costs time in every skip
     Cp15 &cp15 = core->cp15;
     uint32_t target = address + 16 + ((int32_t)(branch << 8) >> 6);
-    if (cp15.codeCache && (cp15.codeMissing(address) || cp15.codeMissing(address + 8) ||
+    if (!codeFast && cp15.codeCache && (cp15.codeMissing(address) || cp15.codeMissing(address + 8) ||
             (around && (cp15.codeMissing(target) || cp15.codeMissing(target + 4)))))
         return 0;
     uint32_t limit = next, word;
