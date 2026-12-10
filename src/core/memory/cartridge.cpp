@@ -862,6 +862,17 @@ bool CartridgeNds::loadRom() {
         }
     }
 
+    // Band Brothers DX keeps its save on an 8MB FLASH chip, and only starts when the chip holds the ID its cards come
+    // with, "BBDX1234" 0x14 bytes into each of the last two 64KB sectors; a blank chip gets a card error. So a new
+    // save starts with it, as the card would
+    if (romCode == 0x4A425841 && saveSize == -1) { // AXBJ
+        resizeSave(0x800000, false);
+        for (uint32_t base: { 0x7E0000, 0x7F0000 })
+            memcpy(&save[base + 0x14], "BBDX1234", 8);
+        dirtyPages.assign((0x800000 / SAVE_PAGE + 31) / 32, 0xFFFFFFFF);
+        saveRewrite = saveDirty = true;
+    }
+
     // Check if the ROM is encrypted
     if (romSize >= 0x8000) { // ROM has secure area
         // Decrypt the 'encryObj' string
