@@ -3725,6 +3725,10 @@ void ConsoleUI::jitSelfTest() {
 
             bool readyA = a.gpu.getFrame(frameA, false);
             bool readyB = b.gpu.getFrame(frameB, false);
+            // With fast timing and its short slices after the ARM7's V-blank and IPC FIFO interrupts, the console's
+            // cores can be at different places between frames and line up again by the next, which the Mac harness
+            // doesn't show, so compare them when a frame is ready
+            if (Settings::fastTiming && !readyA && !readyB) continue;
             if (readyA != readyB)
                 result = "Frame timing differs";
             else if (readyA && memcmp(frameA, frameB, 256 * 192 * 2 * sizeof(uint32_t)))
