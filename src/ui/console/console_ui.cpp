@@ -2579,11 +2579,11 @@ void ConsoleUI::settingsMenu() {
     const std::vector<std::string> aspect = { "Default", "16:10", "16:9", "18:9" };
     std::vector<std::string> frame = { "Off" };
     frame.insert(frame.end(), ScreenFrame::colorNames, ScreenFrame::colorNames + ScreenFrame::COLOR_COUNT);
-    const std::vector<std::string> resolution = { "Off", "2x", "3x", "4x" };
-    const std::vector<std::string> antiAlias = { "DS-Style", "Multisample", "Off" };
+    const std::vector<std::string> resolution = { "Off", "2x", "3x", "4x (Slower)" };
+    const std::vector<std::string> antiAlias = { "DS-Style", "Multisample (Slower)", "Off" };
     const std::vector<std::string> romIn = { "Off", "On", "Streaming" };
     const std::vector<std::string> arm9Speed = { "Auto", "Full (Slower)" };
-    const std::vector<std::string> dsiMode = { "Off", "On (Slower)" };
+    const std::vector<std::string> dsiMode = { "Off", "On" };
     const std::vector<std::string> language = { "System Language", "Japanese", "English", "French", "German",
         "Italian", "Spanish" };
     const std::vector<std::string> mic = { "Off", "GamePad" };
