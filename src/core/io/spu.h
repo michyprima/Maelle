@@ -41,6 +41,8 @@ public:
 
     uint32_t *getSamples(int count);
     void pushSample(int16_t sampleLeft, int16_t sampleRight);
+    void primeRing();
+    bool primingRing() { return ringPriming.load() && ringLevel() < RING_TARGET; }
     bool ringLow();
     uint32_t ringLevel() { return ringHead.load() - ringTail.load(); }
     bool ringCatching() { return ringCatchingUp; }
@@ -106,6 +108,8 @@ private:
     static const uint32_t RING_SIZE = 16384, RING_TARGET = 2048;
     uint32_t ring[RING_SIZE] = {};
     std::atomic<uint32_t> ringHead{0}, ringTail{0};
+    std::atomic<uint32_t> ringStart{0};
+    std::atomic<bool> ringPriming{false};
     float ringPosition = 0;
     uint32_t ringLast = 0;
     bool ringCatchingUp = false;

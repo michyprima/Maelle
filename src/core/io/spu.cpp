@@ -166,7 +166,31 @@ void Spu::loadState(FILE *file, uint32_t) {
     watchCapture();
 }
 
+void Spu::primeRing() {
+    // Called before resuming the core. Let the audio thread discard the previous samples.
+    ringStart.store(ringHead.load());
+    ringCatchingUp = false;
+    ringPriming.store(true);
+}
+
 void Spu::readRing(uint32_t *out, int count) {
+    // Start playback with a reserve instead of running the emulator ahead of the display to fill it.
+    if (ringPriming.load()) {
+        uint32_t start = ringStart.load();
+        ringTail.store(start, std::memory_order_release);
+        ringPosition = 0;
+        ringLast = 0;
+        uint32_t level = ringHead.load(std::memory_order_acquire) - start;
+        if (level < RING_TARGET) {
+#ifdef FRAME_LOG
+            ringFill = level;
+#endif
+            std::fill_n(out, count, 0u);
+            return;
+        }
+        ringPriming.store(false);
+    }
+
     // Read samples from the ring buffer, interpolating between them, a little faster when it has more than about 62 ms
     // of samples and a little slower when it has less, by up to half a percent, which can't be heard
     uint32_t tail = ringTail.load(std::memory_order_relaxed), head = ringHead.load(std::memory_order_acquire);
@@ -204,6 +228,8 @@ void Spu::readRing(uint32_t *out, int count) {
 }
 
 bool Spu::ringLow() {
+    if (ringPriming.load()) return false;
+
     // Check if the ring needs filling faster than the display allows, starting when it's clearly low so that normal
     // wobble doesn't trigger it, and stopping when it's back at its target
     uint32_t fill = ringHead.load(std::memory_order_relaxed) - ringTail.load(std::memory_order_acquire);

@@ -137,6 +137,8 @@ static std::atomic<bool> resizeReady{false};
 static std::mutex frameMutex;
 static std::condition_variable frameCond;
 static bool holdFrames;
+static std::atomic<bool> frameRequested{false};
+static std::atomic<bool> startingUp{false};
 
 static void signalFrame() {
     // Serialize with the check before sleeping. The GPU already published the frame at V-blank.
@@ -144,11 +146,14 @@ static void signalFrame() {
     frameCond.notify_one();
 }
 
-static void waitForFrame(Gpu &gpu) {
+static void waitForFrame(Gpu &gpu, int timeout) {
+    // Register before rechecking readiness under the mutex so a frame can't arrive unnoticed.
+    frameRequested.store(true);
     std::unique_lock<std::mutex> lock(frameMutex);
-    frameCond.wait_for(lock, std::chrono::milliseconds(100), [&] {
+    frameCond.wait_for(lock, std::chrono::milliseconds(timeout), [&] {
         return gpu.frameReady() || resizeReady.load();
     });
+    frameRequested.store(false);
 }
 
 ScreenLayout *ConsoleUI::gamepadLayout;
@@ -166,6 +171,15 @@ uint32_t ConsoleUI::slot2Taken = 0;
 std::mutex ConsoleUI::displayMutex;
 std::condition_variable ConsoleUI::displayCond;
 int ConsoleUI::displayTicks = 0;
+static uint32_t lastRefresh;
+static bool phaseActive;
+
+static void waitForInputPhase(uint32_t tick) {
+    // Sample input later in the refresh once we're keeping up. Late frames use up this time themselves.
+    uint32_t offset = OSMillisecondsToTicks(8);
+    uint32_t elapsed = uint32_t(OSGetSystemTick() - tick);
+    if (elapsed < offset) OSSleepTicks(offset - elapsed);
+}
 
 #ifdef STATE_DEBUG
 // State debugging: snapshots of the state that decides whether the CPUs run go to statelog.txt, before saving a state,
@@ -628,8 +642,9 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 #endif
         // A duplicate swap can occupy the refresh needed by the next frame. Leave the last image
         // on screen while the queue is empty, before taking GX2. Bound the wait to keep input live.
-        if (holdFrames && hiRes3D && Settings::fpsLimiter && !blankScreens && !core->gpu.frameReady())
-            waitForFrame(core->gpu);
+        bool synced = Settings::syncToDisplay && !Settings::frameskip && !gbaMode;
+        if ((synced || (holdFrames && hiRes3D)) && Settings::fpsLimiter && !blankScreens && !core->gpu.frameReady())
+            waitForFrame(core->gpu, synced ? (startingUp.load() ? 32 : 10) : 100);
         bool newFrame = core->gpu.getFrame(out, gbaMode, hiRes3D ? &hiRes : nullptr, &screens3D, takePacked, &shift3D,
             &captured);
         uint32_t *blendPlane = (newFrame && hiRes) ? core->gpu.takeBlendPlane() : nullptr;
@@ -4309,6 +4324,9 @@ void ConsoleUI::startCore() {
     // Keep buttons pressed in a menu, like the one that closed it, from the game until they're released
     // Those held in the game since before it stopped stay held, like a direction during a quick save
     keysBlocked.store(getInputHeld() & ~(gameKeys | homeKey));
+    if (Settings::syncToDisplay && Settings::fpsLimiter) core->spu.primeRing();
+    startingUp.store(true);
+    phaseActive = false;
     running = true;
 
     // Generated code only runs on core 1, and running threads can't be moved between cores, so create
@@ -4407,6 +4425,9 @@ void ConsoleUI::runCore() {
     FrameLog::emulatorStarted(core->cartridgeNds.getRomCode(), (Settings::arm9Speed ? BIT(0) : 0) |
         (core->memory.fastArm9() ? BIT(1) : 0));
 #endif
+    unsigned startupFrame = 0;
+    bool previousQueued = false;
+    uint32_t previousPoll = 0;
     bool resize = !core->gbaMode && core->gpu3DRenderer.getScale() != Settings::scale3D();
     while (running) {
         core->runCore();
@@ -4417,26 +4438,46 @@ void ConsoleUI::runCore() {
                 std::unique_lock<std::mutex> lock(mutex);
                 if (!running) break;
                 resizeReady.store(true);
-                if (holdFrames) signalFrame();
+                if (holdFrames || frameRequested.load()) signalFrame();
                 cond.wait(lock, [] { return !resizeReady.load(); });
                 resize = false;
             }
-            if (holdFrames) signalFrame();
+            if (holdFrames || frameRequested.load()) signalFrame();
 #ifdef STATE_DEBUG
             debugFrameEnd(core);
 #endif
             EP_START(display);
-#ifdef FRAME_LOG
             uint32_t finished = OSGetSystemTick();
-#endif
-            waitForDisplay();
+            if (startupFrame <= 40) {
+                startupFrame++;
+                if (startupFrame > 40) startingUp.store(false);
+            }
+            waitForDisplay(startupFrame <= 40);
+            // Two consecutive polls with a frame still queued can leave video a refresh behind.
+            // Drain the backlog once while audio is priming, but only if emulation is keeping up.
+            if ((startupFrame == 2 || startupFrame == 3) && Settings::syncToDisplay && Settings::fpsLimiter) {
+                bool queued = core->gpu.frameReady() && !frameRequested.load();
+                if (queued && previousQueued && core->spu.primingRing() && !core->spu.ringCatching() &&
+                    uint32_t(finished - previousPoll) <= OSMicrosecondsToTicks(16680)) {
+                    std::unique_lock<std::mutex> lock(displayMutex);
+                    displayTicks = 0;
+                    if (displayCond.wait_for(lock, std::chrono::milliseconds(24), [] { return displayTicks > 0; })) {
+                        displayTicks--;
+                        phaseActive = true;
+                        uint32_t tick = lastRefresh;
+                        lock.unlock();
+                        waitForInputPhase(tick);
+                    }
+                }
+                previousQueued = queued;
+            }
 #ifdef FRAME_LOG
             FrameLog::emulatorFrame(finished, core->gpu3D.polygonCountOut);
-            uint32_t inputStart = OSGetSystemTick();
 #endif
+            previousPoll = OSGetSystemTick();
             earlyInput();
 #ifdef FRAME_LOG
-            FrameLog::inputCost(inputStart);
+            FrameLog::inputCost(previousPoll);
 #endif
             EP_ADD(EP_DISPLAY, display);
 #if defined(PROFILE_EMU) && defined(HEARTBEAT)
@@ -4485,15 +4526,19 @@ void ConsoleUI::earlyInput() {
 void ConsoleUI::displayTick() {
     // Let the emulator run another frame, saving up at most 2, so it doesn't run ahead after falling behind
     std::lock_guard<std::mutex> guard(displayMutex);
+    lastRefresh = OSGetSystemTick();
     if (displayTicks < 2) displayTicks++;
     displayCond.notify_one();
 }
 
-void ConsoleUI::waitForDisplay() {
+void ConsoleUI::waitForDisplay(bool startup) {
     // Wait for the next display refresh when syncing to it and not fast-forwarding, giving up after a while in case
     // refreshes stop being reported
     if (!Settings::syncToDisplay || !Settings::fpsLimiter) return;
     std::unique_lock<std::mutex> lock(displayMutex);
+
+    // Slow opening frames can bank refreshes that would overflow the video queue as the core speeds up.
+    if (startup && displayTicks > 1) displayTicks = 1;
 
     // Don't wait if slow frames left the audio buffer low, so the emulator makes up the time instead of the buffer
     // staying low for the next scene change
@@ -4501,8 +4546,16 @@ void ConsoleUI::waitForDisplay() {
         displayTicks = 0;
         return;
     }
+    bool waited = !displayTicks;
     displayCond.wait_for(lock, std::chrono::milliseconds(100), [] { return displayTicks > 0; });
-    if (displayTicks > 0) displayTicks--;
+    if (!displayTicks) return;
+    displayTicks--;
+    if (waited) phaseActive = true;
+    if (!phaseActive || displayTicks) return;
+    uint32_t tick = lastRefresh;
+    lock.unlock();
+
+    waitForInputPhase(tick);
 }
 
 void ConsoleUI::checkSave() {

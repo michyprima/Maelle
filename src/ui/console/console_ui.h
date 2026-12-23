@@ -339,6 +339,6 @@ private:
     static std::mutex displayMutex;
     static std::condition_variable displayCond;
     static int displayTicks;
-    static void waitForDisplay();
+    static void waitForDisplay(bool startup);
     static void checkSave();
 };
