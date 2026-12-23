@@ -840,7 +840,10 @@ void Gpu3D::processVertices() {
             verticesIn[i].y = wrap(divide((-(int64_t)verticesIn[i].y + verticesIn[i].w) * h, verticesIn[i].w * 2) + y, 0x100);
             // Depths are kept to the 24-bit range, as melonDS does: a vertex on the near plane can land just below 0,
             // and an unsigned depth there would wrap when interpolated along an edge to a vertex in front of it
-            int64_t z = (((((int64_t)verticesIn[i].z << 14) / verticesIn[i].w) + 0x3FFF) << 9);
+            // The DS rounds them to steps of 0x200, so surfaces that touch swap in front of each other as the camera moves;
+            // high-res 3D keeps the bits it drops, since that stands out more there (Pokémon Black 2's stairs and doors)
+            int64_t z = (scale > 1) ? (((int64_t)verticesIn[i].z << 23) / verticesIn[i].w + (0x3FFF << 9)) :
+                ((((int64_t)verticesIn[i].z << 14) / verticesIn[i].w + 0x3FFF) << 9);
             verticesIn[i].z = std::max<int64_t>(0, std::min<int64_t>(z, 0xFFFFFF));
         }
     }
