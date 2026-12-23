@@ -1171,6 +1171,9 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
 
         // Send input to the core
         for (int i = INPUT_A; i < INPUT_MENU; i++) {
+#ifdef FRAME_LOG_WALK
+            if (i == INPUT_UP) continue; // The core holds Up itself
+#endif
             if (pressed & keyBinds[i])
                 core->input.pressKey(i);
             else if (!(held & keyBinds[i]))
@@ -1271,6 +1274,15 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             continue;
         }
 
+#ifdef FRAME_LOG_WALK
+        // Walk builds load the quick state again 300 frames after each load, for five walks, so builds can be compared
+        // on the same frames
+        static int walks = 0;
+        if (core && core->gpu.walkFrame.load() != ~0u && core->gpu.walkFrame.load() >= 300 && stateHotkey < 0) {
+            core->gpu.walkFrame.store(~0u);
+            if (++walks < 5) stateHotkey = INPUT_QUICK_LOAD;
+        }
+#endif
         // Handle pressing special hotkeys
         if (stateHotkey >= 0) {
             // Save or load a state now that the last frame shows its notice
@@ -4433,6 +4445,9 @@ void ConsoleUI::earlyInput() {
     pressed &= ~taken;
     held &= ~taken;
     for (int i = INPUT_A; i < INPUT_MENU; i++) {
+#ifdef FRAME_LOG_WALK
+        if (i == INPUT_UP) continue; // The core holds Up itself
+#endif
         if (pressed & keyBinds[i])
             core->input.pressKey(i);
         else if (!(held & keyBinds[i]))

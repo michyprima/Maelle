@@ -878,6 +878,108 @@ static uint32_t testHash(uint32_t i) {
     return i ^ (i >> 16);
 }
 
+static void shaderTiming(FILE *file) {
+    // Time the screen shaders on the GPU, each drawing a whole screen into the real 2x, 3x and 4x targets many times over,
+    // with textures of a frame's sizes: the native screen, the blend plane, and high-res 3D packed or tiled
+    uint32_t *native = (uint32_t*)MEMAllocFromDefaultHeapEx(256 * 192 * 4, 0x1000);
+    uint32_t *plane = (uint32_t*)MEMAllocFromDefaultHeapEx(256 * 192 * 4, 0x1000);
+    uint32_t *hiRes = (uint32_t*)MEMAllocFromDefaultHeapEx(1024 * 768 * 4, 0x1000);
+    if (!native || !plane || !hiRes || !ConsoleUI::composeReady) {
+        fprintf(file, "Timing: not enough memory\n");
+        return;
+    }
+    for (uint32_t i = 0; i < 256 * 192; i++) {
+        // Half the pixels blend 2D over 3D, a quarter show 3D, as in a crossfade over a 3D scene
+        native[i] = (testHash(i) & 0x3FFFF) | ((i & 1) ? BIT(28) : (i & 2) ? BIT(26) : 0);
+        plane[i] = testHash(i + 7) & 0x3FFFF;
+    }
+    for (uint32_t i = 0; i < 1024 * 768; i++)
+        hiRes[i] = (testHash(i + 99) & 0x3FFFF) | (63 << 18);
+    DCFlushRange(native, 256 * 192 * 4);
+    DCFlushRange(plane, 256 * 192 * 4);
+    DCFlushRange(hiRes, 1024 * 768 * 4);
+    const int draws = 200;
+    for (int scale = 2; scale <= 4; scale++) {
+        GX2ColorBuffer &target = composeTargets[scale - 1][0][0];
+        void *nativeTexture = ConsoleUI::createPackedTexture(native, 256, 192);
+        void *planeTexture = ConsoleUI::createPackedTexture(plane, 256, 192);
+        void *packedTexture = ConsoleUI::createPackedTexture(hiRes, 256 * scale, 192 * scale);
+        // A tiled RGBA8 surface like the renderer's target, over the same memory
+        GX2Texture *tiledTexture = new GX2Texture;
+        memset(tiledTexture, 0, sizeof(GX2Texture));
+        tiledTexture->surface.width = 256 * scale;
+        tiledTexture->surface.height = 192 * scale;
+        tiledTexture->surface.depth = 1;
+        tiledTexture->surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        tiledTexture->surface.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+        tiledTexture->surface.tileMode = GX2_TILE_MODE_DEFAULT;
+        tiledTexture->surface.use = GX2_SURFACE_USE_TEXTURE;
+        tiledTexture->viewNumSlices = 1;
+        tiledTexture->compMap = 0x00010203;
+        GX2CalcSurfaceSizeAndAlignment(&tiledTexture->surface);
+        GX2InitTextureRegs(tiledTexture);
+        bool tiledFits = tiledTexture->surface.imageSize <= 1024 * 768 * 4 && !((uintptr_t)hiRes & (tiledTexture->surface.alignment - 1));
+        tiledTexture->surface.image = hiRes;
+        struct { const char *name; WHBGfxShaderGroup *group; bool ready, tiled, alpha; } shaders[] = {
+            { "packed", &packedGroup, true, false, false }, { "packed alpha", &packedAlphaGroup, packedAlphaReady, false, true },
+            { "tiled", &tiledGroup, ConsoleUI::tiledReady && tiledFits, true, false },
+            { "tiled alpha", &tiledAlphaGroup, tiledAlphaReady && tiledFits, true, true } };
+        for (auto &shader : shaders) {
+            if (!shader.ready || !nativeTexture || !planeTexture || !packedTexture) {
+                fprintf(file, "Timing %dx %s: couldn't run\n", scale, shader.name);
+                continue;
+            }
+            WHBGfxShaderGroup &group = *shader.group;
+            uint32_t best = ~0u;
+            for (int round = 0; round < 4; round++) {
+                gx2Mutex.lock();
+                GX2SetContextState(composeState);
+                GX2SetViewport(0, 0, target.surface.width, target.surface.height, 0, 1);
+                GX2SetScissor(0, 0, target.surface.width, target.surface.height);
+                GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_NEVER);
+                GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+                GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+                GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                    (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0);
+                GX2SetFetchShader(&group.fetchShader);
+                GX2SetVertexShader(group.vertexShader);
+                GX2SetPixelShader(group.pixelShader);
+                float offset[] = { 0, 1.0f / 8, 1, 0, 0, 0, 0, 0 };
+                setFade(&offset[2], 0x8008);
+                setBlend(&offset[4], 0x0808);
+                GX2SetPixelUniformReg(0, shader.alpha ? 8 : 4, offset);
+                GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
+                GX2SetAttribBuffer(1, sizeof(composeCoords), 2 * sizeof(float), composeCoords);
+                GX2SetAttribBuffer(2, sizeof(composeColors), 4 * sizeof(float), composeColors);
+                GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
+                void *textures[] = { nativeTexture, shader.tiled ? (void*)tiledTexture : packedTexture,
+                    shader.tiled ? nativeTexture : planeTexture, planeTexture };
+                for (uint32_t t = 0; t < group.pixelShader->samplerVarCount; t++) {
+                    GX2SetPixelTexture((GX2Texture*)textures[t], group.pixelShader->samplerVars[t].location);
+                    GX2SetPixelSampler(&samplers[0], group.pixelShader->samplerVars[t].location);
+                }
+                GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+                GX2DrawDone();
+                OSTime start = OSGetSystemTime();
+                for (int d = 0; d < draws; d++)
+                    GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+                GX2DrawDone();
+                uint32_t us = (uint32_t)OSTicksToMicroseconds(OSGetSystemTime() - start);
+                gx2Mutex.unlock();
+                best = std::min(best, us);
+            }
+            fprintf(file, "Timing %dx %s: %.1f us a screen\n", scale, shader.name, best / float(draws));
+        }
+        ConsoleUI::destroyHiResTexture(nativeTexture);
+        ConsoleUI::destroyHiResTexture(planeTexture);
+        ConsoleUI::destroyHiResTexture(packedTexture);
+        delete tiledTexture;
+    }
+    MEMFreeToDefaultHeap(native);
+    MEMFreeToDefaultHeap(plane);
+    MEMFreeToDefaultHeap(hiRes);
+}
+
 static void shaderTest() {
     // Draw every 18-bit color through the packed screen shader, one per pixel, as a 2D pixel, as a 3D pixel with no
     // high-res 3D over it, and as high-res 3D over a 3D pixel, then every 15-bit color through the GBA screen shader,
@@ -1141,6 +1243,7 @@ static void shaderTest() {
     }
     if (plane) MEMFreeToDefaultHeap(plane);
     fprintf(file, failed ? "FAILED\n" : "PASSED\n");
+    shaderTiming(file);
     fclose(file);
     MEMFreeToDefaultHeap(native);
     MEMFreeToDefaultHeap(hiRes);

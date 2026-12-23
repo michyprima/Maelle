@@ -14,6 +14,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <thread>
 #include <vector>
@@ -716,7 +717,7 @@ static void writeProfile() {
 int main(int argc, char **argv) {
     if (argc < 5) {
         printf("Usage: game <system files folder> <NDS or GBA ROM, or - for none> <interp|portable|native|clear|set> <frames> [fast] [dsi] [firmware] [press=N] "
-            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [slot2=N] [state=save:load] [statefile=path] [bestates=path:N,...] [from=N] [countfrom=N] [headphones=N] [lid=close:open] [results=path] [ram=path] [melondump=path] [dump=address:size:path] [dump9=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [drags=frame:x1:y1:x2:y2:frames,...] [wifi] [realtime] [live] [window] [input] [exact] [highres|highres=3|highres=4] [scale=frame:factor] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
+            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [slot2=N] [state=save:load] [statefile=path] [save=path] [bestates=path:N,...] [from=N] [countfrom=N] [headphones=N] [lid=close:open] [results=path] [ram=path] [melondump=path] [dump=address:size:path] [dump9=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [drags=frame:x1:y1:x2:y2:frames,...] [wifi] [realtime] [live] [window] [input] [exact] [highres|highres=3|highres=4] [scale=frame:factor] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
         return 2;
     }
     std::string files = argv[1], mode = argv[3];
@@ -730,7 +731,7 @@ int main(int argc, char **argv) {
     bool ring = false;
     std::string beStates; // Where to write the big-endian states, and before which frames
     std::vector<int> beFrames;
-    std::string ppm, results, ramFile, wav, ringWav, sdImage, romtest, stateFile, keepRam, resetRam, melonFile;
+    std::string ppm, results, ramFile, wav, ringWav, sdImage, romtest, stateFile, saveFile, keepRam, resetRam, melonFile;
     std::map<int, int> late; // Frames the console would take longer than a refresh over, and how many refreshes they take
     struct Dump { uint32_t address, size; std::string path; bool arm7 = true; };
     std::vector<Dump> dumps;
@@ -788,6 +789,7 @@ int main(int argc, char **argv) {
             stateSave = atoi(arg.c_str() + 6);
             stateLoad = atoi(arg.c_str() + arg.find(':') + 1);
         }
+        else if (arg.rfind("save=", 0) == 0) saveFile = arg.substr(5); // A game save to start with, copied into saves/
         else if (arg.rfind("statefile=", 0) == 0) stateFile = arg.substr(10); // A state to load at state's load frame instead
         else if (arg.rfind("bestates=", 0) == 0) { // States as the console writes them, path.N before each frame N given
             size_t colon = arg.find(':');
@@ -896,6 +898,19 @@ int main(int argc, char **argv) {
     Settings::dsiMode = dsi;
     Settings::directBoot = !firmware;
     Settings::savesFolder = 1;
+    if (!saveFile.empty()) {
+        // Copy the save to where the core looks for the ROM's save, saves/ named after the ROM
+        std::string name = argv[2];
+        name = name.substr(name.rfind('/') + 1);
+        name = "saves/" + name.substr(0, name.rfind('.')) + ".sav";
+        mkdir("saves", 0755);
+        FILE *in = fopen(saveFile.c_str(), "rb"), *out = in ? fopen(name.c_str(), "wb") : nullptr;
+        if (!out) fatal("couldn't copy %s to %s", saveFile.c_str(), name.c_str());
+        std::vector<uint8_t> data(1 << 16);
+        for (size_t n; (n = fread(data.data(), 1, data.size(), in)) > 0;) fwrite(data.data(), 1, n, out);
+        fclose(in);
+        fclose(out);
+    }
     Settings::threaded2D = threads;
     Settings::threaded3D = worker3D ? 1 : 0;
     Settings::emulateAudio = audio;

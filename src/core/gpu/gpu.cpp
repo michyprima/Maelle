@@ -192,6 +192,9 @@ void Gpu::loadState(FILE *file, uint32_t) {
     fread(&fifoDmas, sizeof(fifoDmas), 1, file);
     fread(fifoLines[vCount < 192 ? vCount : 0], 2, 256, file);
 
+#ifdef FRAME_LOG_WALK
+    walkFrame.store(0);
+#endif
     // Lines before the loaded one aren't known, so take them as sent with the current display swap
     for (uint32_t &swaps: lineSwaps)
         swaps = (powCnt1 & BIT(15)) ? ~0 : 0;
@@ -944,6 +947,14 @@ void Gpu::scanline355() {
         frameNumber++;
 #ifdef FRAME_CAPTURE
         FrameCapture::emuFrame++;
+#endif
+#ifdef FRAME_LOG_WALK
+        // Hold Up through frames 10-239 after each state load, at the same emulated time every time
+        if (uint32_t walk = walkFrame.load(); walk != ~0u) {
+            if (walk == 10) core->input.pressKey(6);
+            if (walk == 240) core->input.releaseKey(6);
+            walkFrame.store(walk + 1);
+        }
 #endif
 
         // Drop the drawn buffer if the frame wasn't queued, and let the engines draw into their own buffers again

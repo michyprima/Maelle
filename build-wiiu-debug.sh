@@ -23,6 +23,8 @@
 #   nostrips     frametime without the GPU 3D renderer drawing flat polygons a row at a time, to compare frame times
 #   frameslots   frametime without the samples, which slow the emulator down, for truer times
 #   nopool       frametime without the GPU 3D renderer's pool of textures, to time creating and freeing them
+#   framewalk    framelog, holding Up for frames 10-239 after each state load and quick-loading again at frame 300, five
+#                times, so two builds can be compared on the same frames of a walk; the game's Up isn't read from controllers
 #   framelog     The time of every emulator and UI frame in framelog.bin, cheap enough to measure dropped frames
 #                and what a change costs; tests/framelog/report.py sums it up and compares two of them,
 #                and tests/framelog/arm9speed.py compares the two ARM9 Speed settings in one log
@@ -63,6 +65,8 @@ for variant in "$@"; do
         frameslots) flags='-DHEARTBEAT -DPROFILE_EMU -DNO_FRAME_SAMPLES'; name=maelle-frameslots; title='Maelle Frame Slots' ;;
         nopool) flags='-DHEARTBEAT -DPROFILE_EMU -DSLOW_GPU_REPORT -DGPU_NO_TEXTURE_POOL'; name=maelle-nopool; title='Maelle No Texture Pool' ;;
         framelog) flags='-DFRAME_LOG'; name=maelle-framelog; title='Maelle Frame Log' ;;
+        slotswalk) flags='-DHEARTBEAT -DPROFILE_EMU -DNO_FRAME_SAMPLES -DFRAME_LOG_WALK'; name=maelle-slotswalk; title='Maelle Slots Walk' ;;
+        framewalk) flags='-DFRAME_LOG -DFRAME_LOG_WALK'; name=maelle-walk; title='Maelle Frame Walk' ;;
         audiocap) flags='-DFRAME_LOG -DAUDIO_CAPTURE'; name=maelle-audiocap; title='Maelle Audio Capture' ;;
         romload) flags='-DROM_LOAD_TEST'; name=maelle-romload; title='Maelle ROM Load' ;;
         frameart) flags='-DFRAME_ART_TEST'; name=maelle-frameart; title='Maelle Frame Art' ;;

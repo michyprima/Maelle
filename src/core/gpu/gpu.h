@@ -72,6 +72,9 @@ public:
     bool acceptsTiled3D = false; // Only the GX2 frontend consumes tiled frames
     bool lastHiResTiled = false;
     uint16_t lastFade3D = 0; // The master brightness the last frame's high-res 3D is shown with, see fadeLevel
+#ifdef FRAME_LOG_WALK
+    std::atomic<uint32_t> walkFrame{~0u}; // Frames since the last state load, which walk builds hold Up through
+#endif
     uint16_t lastBlend3D = 0; // The blend factors of its pixels with bit 28, EVA in the low byte and EVB in the high one
     bool lastHiResOnGpu = false; // The last high-res frame is ready for texture sampling without a CPU flush
     bool frontendGhosting = false; // Whether the caller averages frames itself for ghosting, so getFrame doesn't
