@@ -25,6 +25,8 @@
 #   nopool       frametime without the GPU 3D renderer's pool of textures, to time creating and freeing them
 #   framewalk    framelog, holding Up for frames 10-239 after each state load and quick-loading again at frame 300, five
 #                times, so two builds can be compared on the same frames of a walk; the game's Up isn't read from controllers
+#   zoomdump     Some screens of the first three runs of frames showing a display capture through an affine background,
+#                with everything that built them, in zoom-<run>-<frame>.bin
 #   framelog     The time of every emulator and UI frame in framelog.bin, cheap enough to measure dropped frames
 #                and what a change costs; tests/framelog/report.py sums it up and compares two of them,
 #                and tests/framelog/arm9speed.py compares the two ARM9 Speed settings in one log
@@ -44,7 +46,7 @@ cd "$(dirname "$0")"
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro} DEVKITPPC=${DEVKITPPC:-/opt/devkitpro/devkitPPC}
 BASE='-g -Ofast -fno-allow-store-data-races -flto -ffunction-sections -DESPRESSO -mcpu=750 -meabi -mhard-float $(INCLUDE) -D__WIIU__ -D__WUT__ -DENDIAN_BIG -DNO_FDOPEN -DLOG_LEVEL=0'
 
-[ $# -gt 0 ] || { sed -n '2,39p' "$0"; exit 1; }
+[ $# -gt 0 ] || { sed -n '2,43p' "$0"; exit 1; }
 for variant in "$@"; do
     case $variant in
         heartbeat) flags='-DHEARTBEAT'; name=maelle-hb; title='Maelle Heartbeat' ;;
@@ -74,6 +76,7 @@ for variant in "$@"; do
         shadertest) flags='-DSHADER_TEST'; name=maelle-shadertest; title='Maelle Shader Test' ;;
         jitchunks) flags='-DJIT_CODEGEN_LIMIT=0x200000'; name=maelle-jitchunks; title='Maelle JIT Chunks' ;;
         gpucrc) flags='-DGPU_CRC'; name=maelle-gpucrc; title='Maelle GPU CRC' ;;
+        zoomdump) flags='-DCAPTURE_DUMP'; name=maelle-zoomdump; title='Maelle Zoom Dump' ;;
         *) echo "Unknown variant: $variant"; exit 1 ;;
     esac
     rm -rf "build-wiiu-$name"

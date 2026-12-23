@@ -29,6 +29,14 @@
 
 class Core;
 
+// Where an affine background read a display capture on a scanline, in 256ths of a DS pixel: its first pixel read at x and
+// y, and each pixel across moves the place read by pa and pc, as each line down does by pb and pd
+struct CaptureLine {
+    int32_t x = 0, y = 0;
+    int16_t pa = 0, pb = 0, pc = 0, pd = 0;
+    bool used = false; // Whether the line showed any of the capture's 3D
+};
+
 // A register write or a scanline to draw, for a drawing copy of an engine to replay in fast 2D mode
 struct Gpu2DEntry {
     enum Type : uint8_t {
@@ -106,6 +114,8 @@ public:
     bool hasBlendLine(int line) { return blendLines[line]; }
     void setBlendPlane(uint32_t *plane) { blendPlane = plane; }
     uint32_t *getBlendPlane() { return blendPlane; }
+    bool hasCaptureLines() { return frameCaptures; }
+    const CaptureLine *getCaptureLines() { return captureLines; }
     void setFramebuffer(uint32_t *buffer) { framebuffer = buffer ? buffer : ownFramebuffer; }
     uint32_t *getRawLine() { return layers[0]; }
 
@@ -189,6 +199,11 @@ private:
     bool blendLines[192] = {}; // The lines that have them, whose 2D pixels are in blendPlane
     uint32_t *blendPlane = nullptr; // Where the 2D pixels of each line go, as packed colors, or null for none
 
+    // With high-res 3D, engine A's pixels that show the last display capture's 3D through an affine background are marked
+    // with bit 29, and each line with them keeps where the background read the capture, see CaptureOut
+    bool frameCaptures = false; // Whether any line of the frame has them
+    CaptureLine captureLines[192];
+
     uint32_t dispCnt = 0;
     uint16_t bgCnt[4] = {};
     uint16_t bgHOfs[4] = {};
@@ -225,6 +240,8 @@ private:
     template <bool gbaMode> void drawText(int bg, int line);
     template <bool gbaMode> void drawAffine(int bg, int line);
     void drawExtended(int bg, int line);
+    bool affineCapture(int bg, int line, uint32_t dataBase, int sizeX, const uint32_t **captured);
+    void noteCaptureLine(int bg, int line);
     void endExtended(int bg);
     void drawExtendedGba(int bg, int line);
     void drawLarge(int bg, int line);

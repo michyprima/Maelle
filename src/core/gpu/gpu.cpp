@@ -68,6 +68,16 @@ static uint32_t *newFramebuffer(size_t count) {
 static std::mutex sharedMutex;
 static std::pair<uint32_t*, int> shared[8];
 
+#ifdef CAPTURE_DUMP
+int Gpu::sharedUsed() {
+    // Debug: how many entries of the table of shared frames are taken
+    std::lock_guard<std::mutex> guard(sharedMutex);
+    int used = 0;
+    for (auto &entry : shared) used += entry.second > 0;
+    return used;
+}
+#endif
+
 static uint32_t *shareFramebuffer(uint32_t *buffer) {
     // Add a holder to a framebuffer, which is only freed once every holder has freed it, or return null if too many
     // framebuffers are shared already
@@ -265,9 +275,21 @@ uint16_t Gpu::rgb6ToRgb5(uint32_t color) {
 
 void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
     // Hand over the last capture's high-res frame if engine B showed it this frame, with the frame engine A's output
-    // was in if it was captured from that
-    if (buffers.hiRes3D && capture.hiRes && marked.shown.load(std::memory_order_relaxed)) {
+    // was in if it was captured from that, or if engine A showed it through an affine background, with where each of its
+    // lines read it; that needs engine A's lines on one screen
+    Gpu2D *engineA = fastFrame ? drawers[0] : &core->gpu2D[0];
+    bool shown = marked.shown.load(std::memory_order_relaxed);
+    bool affine = engineA->hasCaptureLines() && !mixed;
+#ifdef CAPTURE_DUMP
+    buffers.captured.dumpReason = (buffers.hiRes3D ? 1 : 0) | (capture.hiRes ? 2 : 0) | (shown ? 4 : 0) | (engineA->hasCaptureLines() ? 8 : 0) |
+        (mixed ? 16 : 0) | (buffers.tiled ? 32 : 0) | (capture.tiled ? 64 : 0) | (capture.source ? 128 : 0) |
+        (sharedUsed() << 8);
+#endif
+    if (buffers.hiRes3D && capture.hiRes && (shown || affine)) {
         uint32_t *source = capture.source ? shareFramebuffer(capture.source) : nullptr;
+#ifdef CAPTURE_DUMP
+        if (capture.source && !source) buffers.captured.dumpReason |= 1 << 17;
+#endif
         if (!capture.source || source) {
             buffers.captured.hiRes = shareFramebuffer(capture.hiRes);
             buffers.captured.tiled = capture.tiled;
@@ -278,6 +300,16 @@ void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
             if (!buffers.captured.hiRes) {
                 freeFramebuffer(source);
                 buffers.captured.source = nullptr;
+#ifdef CAPTURE_DUMP
+                buffers.captured.dumpReason |= 1 << 16;
+#endif
+            }
+            else {
+                buffers.captured.shown = shown;
+                buffers.captured.affine = affine;
+                buffers.captured.affineHalf = swapped ? 0 : 1;
+                if (affine)
+                    memcpy(buffers.captured.lines, engineA->getCaptureLines(), sizeof(buffers.captured.lines));
             }
         }
     }
@@ -306,6 +338,9 @@ void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
         capture.tiled = buffers.tiled;
         capture.shift = frame.from3D ? 0 : buffers.shift3D;
         capture.sourceHalf = swapped ? 0 : 1;
+        capture.whole = true;
+        for (int y = 0; y < 192; y++)
+            capture.whole &= frame.rows[0] && frame.rows[y] == frame.rows[0] + y * 512;
         capture.current ^= 1;
         clearCapture(captures[capture.current]);
     }
@@ -320,6 +355,7 @@ void Gpu::dropCapture() {
     freeFramebuffer(capture.source);
     capture.hiRes = capture.source = nullptr;
     capture.mark = false;
+    capture.whole = false;
     clearCapture(captures[0]);
     clearCapture(captures[1]);
 }
@@ -438,14 +474,38 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
             int width = 256 * scale;
             for (int y = 0; y < 192 * 2; y++) {
                 int row = (y % 192) * 256;
+                // Engine A showing a capture through an affine background reads each high-res pixel where the background
+                // would read it if it were a pixel of its own, scaled up in 256ths of a DS pixel
+                const CaptureLine &affine = cap.lines[y % 192];
+                bool affineLine = cap.affine && cap.hiRes && y / 192 == cap.affineHalf && affine.used;
+                auto readCapture = [&](int x, int dx, int dy) -> uint32_t {
+                    int u = (affine.x + affine.pa * x) * scale + affine.pa * dx + affine.pb * dy;
+                    int v = (affine.y + affine.pc * x) * scale + affine.pc * dx + affine.pd * dy;
+                    int hx = (u >> 8) + cap.shift * scale;
+                    int hy = std::min(std::max(v >> 8, 0), 192 * scale - 1);
+                    return (hx >= 0 && hx < width) ? cap.hiRes[hy * width + hx] : 0;
+                };
                 for (int x = 0; x < 256; x++) {
                     uint32_t value = buffers.framebuffer[y * 256 + x];
+                    if (affineLine && (value & BIT(29)) && !(value & BIT(28))) {
+                        uint32_t *dst = &out[(y * width + x) * scale];
+                        for (int dy = 0; dy < scale; dy++) {
+                            for (int dx = 0; dx < scale; dx++) {
+                                uint32_t sample = readCapture(x, dx, dy);
+                                dst[dy * width + dx] = rgb6ToRgb8(!(sample & 0xFC0000) ? value :
+                                    buffers.fade3D ? fadeColor(sample, buffers.fade3D) : sample);
+                            }
+                        }
+                        continue;
+                    }
                     bool capture = !(value & BIT(26)) && (value & BIT(27)) && cap.hiRes &&
                         (!cap.source || (cap.source[cap.sourceHalf * 256 * 192 + row + x] & BIT(26)));
                     int src = x + (capture ? cap.shift : buffers.shift3D);
                     // A pixel that blended 2D over 3D blends its 2D pixel over the high-res 3D instead
                     bool blend = (value & BIT(28)) && buffers.blend;
                     uint32_t top = blend ? buffers.blend[y * 256 + x] : 0;
+                    // Its 2D pixel may show a capture's 3D, read as above
+                    bool blendCapture = blend && affineLine && (value & BIT(29));
                     const uint32_t *pixels = capture ? cap.hiRes : (value & BIT(26)) || blend ? buffers.hiRes3D : nullptr;
                     uint16_t fade = capture ? cap.fade : buffers.fade3D;
                     if (src < 0 || src >= 256) pixels = nullptr;
@@ -455,7 +515,12 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                         for (int dx = 0; dx < scale; dx++) {
                             int i = dy * width + dx;
                             uint32_t sample = pixels ? pixels[i] : 0;
-                            if (blend && (sample & 0xFC0000)) sample = blendColor(top, sample, buffers.blend3D) | 0xFC0000;
+                            uint32_t over = top;
+                            if (blendCapture) {
+                                uint32_t captured = readCapture(x, dx, dy);
+                                if (captured & 0xFC0000) over = captured & 0x3FFFF;
+                            }
+                            if (blend && (sample & 0xFC0000)) sample = blendColor(over, sample, buffers.blend3D) | 0xFC0000;
                             dst[i] = rgb6ToRgb8(!(sample & 0xFC0000) ? value : fade ? fadeColor(sample, fade) : sample);
                         }
                     }
@@ -938,10 +1003,14 @@ void Gpu::scanline355() {
             mutex.unlock();
             EP_ADD(EP_FRAMECOPY, frameCopy);
         }
-        else {
+        else if (captures[capture.current].any) {
             // A frame that wasn't queued has no high-res frame taken, since taking one can wait on the GPU, so its
             // capture can't be shown in high-res; the next frame shows it at the DS's resolution instead
             dropCapture();
+        }
+        else if (marked.shown.load(std::memory_order_relaxed)) {
+            // A frame that didn't capture keeps the last capture, for a game that shows one capture for many frames
+            marked.shown.store(false, std::memory_order_relaxed);
         }
 
         frameNumber++;

@@ -34,9 +34,11 @@ groups, and breaking one gives wrong results without an error, so a group follow
   register and channel as its source 1 shares that read.
 - Constants (`C0` and up) take at most two reads per group, each covering the x and y or z and w channels of one
   constant.
-- The assembler stores a literal word for every literal operand, at the channel the operand names, while the GPU takes
-  as many words as the highest channel used needs. So each literal operand gets a channel of its own, `.x` to `.w`,
-  even when two operands have the same value, which limits a group to four. Literals equal to 0, 0.5 and 1 become
+- The assembler stores a literal word for every literal operand in the order the operands come, slot x first, and
+  ignores the channel each one names, while the GPU reads the word at that channel. So each literal operand gets a
+  channel of its own, `.x` to `.w` in the order they come, even when two operands have the same value, which limits a
+  group to four. Out of order, an operand silently reads another one's value: the packed-to-RGBA8 capture merge failed
+  on the console that way. Literals equal to 0, 0.5 and 1 become
   inline constants and don't count, while other plain values like `0.25f` take the next free channel.
 - Transcendental instructions (`RECIP_IEEE`, `LOG_IEEE`, `EXP_IEEE`) and kills get a group of their own.
 

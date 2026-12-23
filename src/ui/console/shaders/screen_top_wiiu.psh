@@ -1,0 +1,73 @@
+; $MODE = "UniformRegister"
+; $SAMPLER_VARS[0].name = "screen"
+; $SAMPLER_VARS[0].type = "sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "blend"
+; $SAMPLER_VARS[1].type = "sampler2D"
+; $SAMPLER_VARS[1].location = 1
+; $SAMPLER_VARS[2].name = "capture"
+; $SAMPLER_VARS[2].type = "sampler2D"
+; $SAMPLER_VARS[2].location = 2
+; $NUM_SPI_PS_INPUT_CNTL = 2
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+
+; Blend plane with a capture engine A blends over 3D through an affine background put in: drawn into a high-res copy of
+; the plane, one quad per scanline, where R0 has the screen pixel and R1.xy where the background reads the capture's
+; high-res frame for this pixel. Where the screen pixel has bits 29 and 28, which mark a pixel blending the capture's 3D
+; over the high-res 3D, and the capture's high-res pixel has alpha, that pixel's color becomes the 2D pixel the alpha
+; shaders blend, and elsewhere the plane's is copied. The screen and the plane hold the 2D engine's packed pixels, with
+; the bytes of each word from the top in the channels; in the screen's top byte, in red, bits 29 and 28 are bits 5 and 4,
+; each set where the fraction of the byte over its place value times 2 is at least a half. The plane's colors are 6-bit
+; red, green and blue in the low 18 bits. The capture's frame is the GPU renderer's RGBA8, with each 6-bit level in the
+; top 6 bits of its channel, and alpha where its alpha channel is at least 4; its color is packed like the plane's: the
+; top byte is 0, then the top 2 bits of blue, then the rest of blue and the top 4 of green, then the rest of green and
+; red. Byte values are rounded to whole numbers and bits are split with floor. The selection is bits 29 and 28 together
+; less whether alpha is missing, positive only with all three. Independent instructions share groups by the rules in
+; README.md, which the assembler doesn't check.
+00 TEX: ADDR(80) CNT(3) VALID_PIX
+    0  SAMPLE R2, R0.xy00, t0, s0
+    1  SAMPLE R3, R0.xy00, t1, s1
+    2  SAMPLE R4, R1.xy00, t2, s2
+01 ALU: ADDR(32) CNT(48)
+    3  x: MULADD R5.x, R2.x, (0x437F0000, 255.0f).x, 0.5f
+       y: MULADD R5.y, (0x437F0000, 255.0f).y, R4.x, 0.5f
+       z: MULADD R5.z, (0x437F0000, 255.0f).z, R4.y, 0.5f
+       w: MULADD R5.w, (0x437F0000, 255.0f).w, R4.z, 0.5f
+    4  x: FLOOR R5.x, R5.x
+       y: FLOOR R5.y, R5.y
+       z: FLOOR R5.z, R5.z
+       w: FLOOR R5.w, R5.w
+    5  x: MUL R6.x, R5.x, (0x3C800000, 0.015625f).x
+       y: MUL R6.y, R5.y, (0x3E800000, 0.25f).y
+       z: MUL R6.z, R5.z, (0x3E800000, 0.25f).z
+       w: MUL R6.w, R5.w, (0x3E800000, 0.25f).w
+    6  x: FRACT R6.x, R6.x
+       y: FLOOR R6.y, R6.y
+       z: FLOOR R6.z, R6.z
+       w: FLOOR R6.w, R6.w
+    7  x: SETGE R7.x, R6.x, 0.5f
+       y: MUL R7.y, (0x3D000000, 0.03125f).x, R5.x
+       z: MUL R7.z, R6.w, (0x3D800000, 0.0625f).y
+       w: MUL R7.w, R6.z, (0x3E800000, 0.25f).z
+    8  x: SETGT R8.x, (0x3C60E0E1, 0.013725491f).x, R4.w
+       y: FRACT R7.y, R7.y
+       z: FLOOR R7.z, R7.z
+       w: FLOOR R7.w, R7.w
+    9  y: SETGE R7.y, R7.y, 0.5f
+       z: MULADD R8.z, R7.z, (0xC1800000, -16.0f).x, R6.w
+       w: MULADD R8.w, R7.w, (0xC0800000, -4.0f).y, R6.z
+   10  x: MULADD R10.x, R7.x, R7.y, -R8.x
+       z: MULADD R9.z, R8.z, (0x41800000, 16.0f).x, R7.w
+       w: MULADD R9.w, R8.w, (0x42800000, 64.0f).y, R6.y
+   11  y: MUL R11.y, (0x3B808081, 0.003921569f).x, R7.z
+       z: MUL R11.z, R9.z, (0x3B808081, 0.003921569f).y
+       w: MUL R11.w, R9.w, (0x3B808081, 0.003921569f).z
+   12  x: CNDGT R12.x, R10.x, 0.0f, R3.x
+       y: CNDGT R12.y, R10.x, R11.y, R3.y
+       z: CNDGT R12.z, R10.x, R11.z, R3.z
+       w: CNDGT R12.w, R10.x, R11.w, R3.w
+02 EXP_DONE: PIX0, R12
+END_OF_PROGRAM

@@ -44,6 +44,9 @@ class Core;
 
 // A capture's high-res 3D frame, for pixels another screen shows from it, which getFrame hands over with bit 27 set
 // on them; for a capture of engine A's output, only pixels that showed 3D there are, which source has with bit 26
+// Engine A can show it too, scaled or rotated by an affine background: those pixels have bit 29 instead, and all came
+// from pixels that showed 3D, so each reads the high-res frame where its line's entry in lines puts it; with bit 28
+// too, a pixel blends that over the high-res 3D frame in place of its 2D pixel
 struct CaptureOut {
     bool tiled = false;
     uint32_t *hiRes = nullptr; // Freed with freeHiRes3D, like source
@@ -51,6 +54,13 @@ struct CaptureOut {
     uint16_t fade = 0; // The master brightness of the screen showing it, see Gpu::fadeLevel
     uint32_t *source = nullptr; // The frame engine A's output was in, or null if every pixel came from 3D
     int sourceHalf = 0; // Which half of the source frame has engine A's lines: 0 for the top
+    bool shown = false; // Whether the other screen has pixels with bit 27
+    bool affine = false; // Whether engine A's screen has pixels with bit 29
+    int affineHalf = 0; // Which half of the frame has engine A's lines then
+    CaptureLine lines[192];
+#ifdef CAPTURE_DUMP
+    uint32_t dumpReason = 0; // Debug: which conditions handing over a capture had for the frame, see markHiResCapture
+#endif
 };
 
 class Gpu {
@@ -118,6 +128,9 @@ public:
     static uint32_t *shareHiRes3D(uint32_t *buffer);
     static uint32_t rgb5ToRgb8(uint32_t color);
     static uint32_t rgb6ToRgb8(uint32_t color);
+#ifdef CAPTURE_DUMP
+    static int sharedUsed();
+#endif
 
     // Get the 2D engine whose palette or VRAM an ARM9 address is in, as a bit for each, or 0 if it's in neither
     // LCDC VRAM counts as engine A's, since its VRAM display and display capture use it
@@ -132,6 +145,14 @@ public:
     void changeScale3D(int scale);
     void invalidate3D() { dirty3D |= BIT(0); }
     bool marksCapture() { return capture.mark; }
+
+    bool affineCapture(const uint8_t *base, const uint32_t **source) {
+        // For engine A: get whether a direct color bitmap starting at base in VRAM is the last capture, every scanline
+        // where it went, and give the half of its source frame with engine A's lines, or null if every pixel was 3D
+        if (!capture.mark || !capture.whole || !base || base != captures[capture.current ^ 1].rows[0]) return false;
+        *source = capture.source ? &capture.source[capture.sourceHalf * 256 * 192] : nullptr;
+        return true;
+    }
 
     uint32_t captureTag(int line, int x, const uint8_t *row) {
         // Get the tag for engine B pixels from a run of VRAM starting at row, drawn from X across this scanline, if it's
@@ -275,6 +296,7 @@ private:
         int shift = 0; // How many DS pixels across that frame is read
         uint32_t *source = nullptr; // For a capture of engine A's output, the frame with that output, or null for 3D
         int sourceHalf = 0; // Which half of that frame has engine A's lines
+        bool whole = false; // Whether its 192 scanlines went one after another, so it's a 256x192 direct color bitmap
         uint8_t padding[64] = {};
     } capture; // Written by the emulator at the end of each frame
     struct {

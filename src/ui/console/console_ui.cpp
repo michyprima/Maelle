@@ -758,6 +758,19 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             hiResShift = shift3D;
             hiResFade = core->gpu.lastFade3D;
             captureData = captured;
+#ifdef CAPTURE_DUMP
+            // Debug: log each frame's conditions for showing a capture through an affine background while one is kept
+            if (captured.dumpReason & 2) {
+                static FILE *zoomLog = nullptr;
+                if (!zoomLog) zoomLog = fopen((Settings::basePath + "/zoomlog.txt").c_str(), "w");
+                if (zoomLog) {
+                    fprintf(zoomLog, "%u reason %08X affine %d shown %d hiRes %d tiled %d capTiled %d screens %d used %d\n",
+                        core->gpu.lastFrameId, captured.dumpReason, captured.affine, captured.shown, hiRes != nullptr,
+                        hiRes && core->gpu.lastHiResTiled, captured.tiled, screens3D, captured.lines[0].used);
+                    fflush(zoomLog);
+                }
+            }
+#endif
             hiResTiled = hiRes && core->gpu.lastHiResTiled;
             hiResTexture = hiResTiled ? createTiled3DTexture(hiRes, scale3D) :
                 hiRes3D ? createHiResTexture(hiRes, !core->gpu.lastHiResOnGpu) : nullptr;

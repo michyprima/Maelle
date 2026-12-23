@@ -1,0 +1,39 @@
+; $MODE = "UniformRegister"
+; $SAMPLER_VARS[0].name = "screen"
+; $SAMPLER_VARS[0].type = "sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $NUM_SPI_PS_INPUT_CNTL = 2
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+
+; Screen with a capture engine A shows through an affine background: copies the screen's packed pixels, adding bit 26 to
+; those with bit 29, which show the capture's 3D, so the screen shaders show the high-res frame on them, which has the
+; capture put in there by screen_merge_wiiu.psh; pixels with bit 28 too blend it over the frame instead, so they're left
+; as they are. R0 has the texture coordinates. The top byte of each word is in red, where bits 29, 28 and 26 are bits 5,
+; 4 and 2, each set where the fraction of the byte over its place value times 2 is at least a half; red becomes the byte
+; plus 4 where bit 29 is set and bits 28 and 26 aren't, over 255, which the target stores exactly.
+00 TEX: ADDR(64) CNT(1) VALID_PIX
+    0  SAMPLE R2, R0.xy00, t0, s0
+01 ALU: ADDR(32) CNT(23)
+    1  x: MULADD R3.x, R2.x, (0x437F0000, 255.0f).x, 0.5f
+    2  x: FLOOR R3.x, R3.x
+    3  x: MUL R4.x, R3.x, (0x3C800000, 0.015625f).x
+       y: MUL R4.y, R3.x, (0x3E000000, 0.125f).y
+       z: MUL R4.z, R3.x, (0x3D000000, 0.03125f).z
+    4  x: FRACT R4.x, R4.x
+       y: FRACT R4.y, R4.y
+       z: FRACT R4.z, R4.z
+    5  x: SETGE R4.x, R4.x, 0.5f
+       y: SETGT R4.y, 0.5f, R4.y
+       z: SETGT R4.z, 0.5f, R4.z
+    6  x: MUL R4.x, R4.x, R4.y
+    7  x: MUL R4.x, R4.x, R4.z
+    8  x: MULADD R3.x, R4.x, (0x40800000, 4.0f).x, R3.x
+    9  x: MUL R5.x, R3.x, (0x3B808081, 0.003921569f).x
+       y: MOV R5.y, R2.y
+       z: MOV R5.z, R2.z
+       w: MOV R5.w, R2.w
+02 EXP_DONE: PIX0, R5
+END_OF_PROGRAM

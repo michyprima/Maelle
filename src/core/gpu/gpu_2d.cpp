@@ -307,6 +307,11 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
             memset(blendLines, 0, sizeof(blendLines));
             frameBlends = false;
         }
+        if (frameCaptures) {
+            for (CaptureLine &entry : captureLines)
+                entry.used = false;
+            frameCaptures = false;
+        }
     }
     markBlends = (engine == 0 && blend == frameBlend && fade == frameFade && core->gpu3DRenderer.getScale() > 1);
 
@@ -384,7 +389,7 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
     // Apply master brightness (DS-only, 18-bit), through a table of what each 6-bit level becomes
     // Pixels showing 3D or a captured 3D frame stay marked, and the high-res 3D drawn over them is faded the same way; that
     // takes one brightness for the whole frame, so on lines with another one they're shown at the DS's resolution instead
-    uint32_t marks = (fade == frameFade) ? (BIT(26) | BIT(27) | BIT(28)) : 0;
+    uint32_t marks = (fade == frameFade) ? (BIT(26) | BIT(27) | BIT(28) | BIT(29)) : 0;
     uint32_t *pixel = &framebuffer[line * 256];
     if (fade) {
         uint8_t levels[64];
@@ -500,6 +505,7 @@ void Gpu2D::drawLayers(int line) {
 
     // With high-res 3D, pixels that alpha blend 2D over 3D get bit 28, which display capture ignores, and their 2D pixel
     // goes in the line's row of blendPlane; a line whose 3D is scrolled unlike the frame's shows 3D at the DS's resolution
+    // A 2D pixel showing a capture's 3D keeps its bit 29, so the capture's high-res frame can be blended instead of it
     uint32_t *blendRow = (markBlends && !nativeLine3D && blendPlane) ? &blendPlane[line * 256] : nullptr;
 
     // Blend the layers to form the final image
@@ -562,7 +568,7 @@ void Gpu2D::drawLayers(int line) {
                     for (int j = 0; j < 256; j += 8)
                         claimBlock(&blendRow[j]);
                 blendRow[i] = layers[0][i] & 0x3FFFF;
-                layers[0][i] = BIT(28) | (b << 12) | (g << 6) | r;
+                layers[0][i] = BIT(28) | (layers[0][i] & BIT(29)) | (b << 12) | (g << 6) | r;
                 lineBlends = true;
                 continue;
             }
@@ -920,7 +926,22 @@ void Gpu2D::drawExtended(int bg, int line) {
             if (engine == 1 && core->gpu.marksCapture() && x == 0 && (bgCnt[bg] & BIT(2)))
                 tag = core->gpu.captureTag(line, 0, core->memory.getReadPtr(0, rowBase));
 
-            if (bgCnt[bg] & BIT(2)) { // Direct color bitmap
+            // Engine A showing the last capture, from any place, shows its 3D where its pixels had 3D
+            const uint32_t *captured = nullptr;
+            if (affineCapture(bg, line, dataBase, sizeX, &captured) && y < 192) {
+                bool any = false;
+                for (int i = 0; i < 256; i++, x++) {
+                    int px = wrap ? (x & (sizeX - 1)) : x;
+                    if (px < 0 || px >= sizeX) continue;
+                    uint16_t pixel = core->memory.read<uint16_t>(0, rowBase + px * 2);
+                    if (!(pixel & BIT(15))) continue;
+                    bool is3D = !captured || (captured[y * 256 + px] & BIT(26));
+                    any |= is3D;
+                    drawBgPixel(bg, line, i, pixel | (is3D ? BIT(29) : 0));
+                }
+                if (any) noteCaptureLine(bg, line);
+            }
+            else if (bgCnt[bg] & BIT(2)) { // Direct color bitmap
                 for (int i = 0; i < 256; i++, x++) {
                     int px = wrap ? (x & (sizeX - 1)) : x;
                     if (px < 0 || px >= sizeX) continue;
@@ -945,6 +966,29 @@ void Gpu2D::drawExtended(int bg, int line) {
                         drawBgPixel(bg, line, i, U8TO16(palette, index * 2) | BIT(15));
                 }
             }
+        }
+        else if (const uint32_t *captured = nullptr; affineCapture(bg, line, dataBase, sizeX, &captured)) {
+            // Engine A showing the last capture scaled or rotated shows its 3D where its pixels had 3D, which is only the
+            // captured scanlines, the first 192 of the bitmap
+            bool any = false;
+            bool wrap = bgCnt[bg] & BIT(13);
+            for (int i = 0; i < 256; i++) {
+                int x = (rotscaleX += bgPA[bg - 2]) >> 8;
+                int y = (rotscaleY += bgPC[bg - 2]) >> 8;
+                if (wrap) {
+                    x &= sizeX - 1;
+                    y &= sizeY - 1;
+                }
+                else if (x < 0 || x >= sizeX || y < 0 || y >= sizeY) {
+                    continue;
+                }
+                uint16_t pixel = core->memory.read<uint16_t>(0, dataBase + (y * sizeX + x) * 2);
+                if (!(pixel & BIT(15))) continue;
+                bool is3D = y < 192 && (!captured || (captured[y * 256 + x] & BIT(26)));
+                any |= is3D;
+                drawBgPixel(bg, line, i, pixel | (is3D ? BIT(29) : 0));
+            }
+            if (any) noteCaptureLine(bg, line);
         }
         else if (bgCnt[bg] & BIT(2)) { // Direct color bitmap
             // Draw a line
@@ -1129,6 +1173,27 @@ void Gpu2D::drawExtended(int bg, int line) {
     }
 
     endExtended(bg);
+}
+
+bool Gpu2D::affineCapture(int bg, int line, uint32_t dataBase, int sizeX, const uint32_t **captured) {
+    // With high-res 3D, check whether engine A's direct color bitmap background is the last display capture, as it was
+    // captured, and give the half of the capture's source frame with engine A's lines, which has bit 26 on 3D pixels, or
+    // null if every pixel was 3D; a line can only keep one place it was read from
+    return engine == 0 && (bgCnt[bg] & BIT(2)) && sizeX == 256 && core->gpu.marksCapture() && !captureLines[line].used &&
+        core->gpu.affineCapture(core->memory.getReadPtr(0, dataBase), captured);
+}
+
+void Gpu2D::noteCaptureLine(int bg, int line) {
+    // Keep where an affine background read the capture on this line, before its reference point moves to the next one
+    CaptureLine &entry = captureLines[line];
+    entry.x = internalX[bg - 2];
+    entry.y = internalY[bg - 2];
+    entry.pa = bgPA[bg - 2];
+    entry.pb = bgPB[bg - 2];
+    entry.pc = bgPC[bg - 2];
+    entry.pd = bgPD[bg - 2];
+    entry.used = true;
+    frameCaptures = true;
 }
 
 void Gpu2D::endExtended(int bg) {
