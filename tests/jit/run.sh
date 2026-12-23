@@ -12,7 +12,7 @@ mkdir -p "$build/obj"
 # Get the Unicorn PowerPC emulator once
 base=${JIT_TEST_BUILD:-${TMPDIR:-/tmp}/maelle-jit-test}
 # macOS deletes files in $TMPDIR that haven't been used for a few days, which can leave the headers missing, so check those too
-uni=$(ls -d "$base"/venv/lib/python*/site-packages/unicorn 2> /dev/null)
+uni=$(ls -d "$base"/venv/lib/python*/site-packages/unicorn 2> /dev/null || true)
 if [ ! -f "$uni/include/unicorn/platform.h" ]; then
     rm -rf "$base/venv"; python3 -m venv "$base/venv"; "$base/venv/bin/pip" install -q unicorn
     uni=$(ls -d "$base"/venv/lib/python*/site-packages/unicorn)

@@ -73,17 +73,21 @@ int main() {
     for (int i = 0; i < 50; ++i) {
         gpu.ready = false;
         std::thread producer([&] { gpu.ready = true; signalFrame(); });
-        waitForFrame(gpu);
+        waitForFrame(gpu, 100);
         assert(gpu.ready);
         producer.join();
     }
     gpu.ready = false;
     resizeReady = true;
-    waitForFrame(gpu);
+    waitForFrame(gpu, 100);
     resizeReady = false;
     auto start = std::chrono::steady_clock::now();
-    waitForFrame(gpu);
+    waitForFrame(gpu, 100);
     assert(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(90));
+    start = std::chrono::steady_clock::now();
+    waitForFrame(gpu, 10);
+    auto waited = std::chrono::steady_clock::now() - start;
+    assert(waited >= std::chrono::milliseconds(9) && waited < std::chrono::milliseconds(90));
 
     Renderer r;
     for (int scale = 2; scale <= 4; ++scale) {
