@@ -2786,6 +2786,17 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 float w = (vertex(0).w > 0) ? float(vertex(0).w) : 1.0f;
                 int32_t wInt = (vertex(0).w > 0) ? vertex(0).w : 1;
 
+                // The DS's spans and the GPU's triangles round slanted edges differently, so where a polygon drawn a row
+                // at a time meets one drawn as triangles, a pixel on their edge could be left to neither. Translucent
+                // polygons have no crack filling to cover that, so it showed as dark dots in the halo around Pokemon
+                // Black 2's medals. Their rows are widened to also take the pixels the GPU would give the polygon's
+                // triangles, which leave no gaps; the edges' slopes for that are worked out once
+                float slope[10];
+                for (int k = 0; blended && k < polygon->size; k++) {
+                    Vertex &a = vertex(k), &b = vertex((k + 1 < polygon->size) ? k + 1 : 0);
+                    slope[k] = (a.y != b.y) ? float(b.x - a.x) / (b.y - a.y) : 0.0f;
+                }
+
                 for (int line = top; line < bottom; line++) {
                     Span span;
                     HB_TICK_TIMER(hbSpan);
@@ -2793,6 +2804,29 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     HB_ADD_TICKS(HB_GPU_SPAN_US, hbSpan);
                     int x1 = span.x1, x2 = span.x2, x3 = span.x3, x4 = span.x4;
                     int left = blended ? x1 : span.x1e, right = std::min<int>(blended ? x4 : span.x4e, 256 * scale3D);
+                    bool widened = false;
+                    if (blended) {
+                        // Find the pixels whose sample points, a little right of and below their corners, are inside
+                        const float at = EDGE_BIAS - SNAP_SHIFT;
+                        float first = 1e9f, last = -1e9f;
+                        for (int k = 0; k < polygon->size; k++) {
+                            Vertex &a = vertex(k), &b = vertex((k + 1 < polygon->size) ? k + 1 : 0);
+                            if ((a.y <= line) == (b.y <= line)) continue;
+                            float x = a.x + slope[k] * (line + at - a.y);
+                            first = std::min(first, x);
+                            last = std::max(last, x);
+                        }
+                        auto roundUp = [](float x) { int i = int(x); return i + (float(i) < x); };
+                        if (first <= last) {
+                            int from = std::max(roundUp(first - at), 0);
+                            int to = std::min(roundUp(last - at), 256 * scale3D);
+                            if (from < to && (from < left || to > right)) {
+                                left = std::min(left, from);
+                                right = std::max(right, to);
+                                widened = true;
+                            }
+                        }
+                    }
                     if (right <= left) continue;
 
                     // Get the values at a point along the row, as the DS works them out before rounding down
@@ -2801,6 +2835,16 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                         return (x4 > x1) ? (a + (b - a) * (x - x1) / (x4 - x1)) : a;
                     };
                     float margin = 1.0f / 512 - 1.0f / (32 * std::max(x4 - x1, 1));
+
+                    // Pixels outside the DS's span repeat the texels at its ends, instead of reading past them
+                    float rowBounds[4];
+                    memcpy(rowBounds, bounds, sizeof(rowBounds));
+                    for (int c = 0; widened && c < 2; c++) {
+                        const uint32_t (&ends)[2] = c ? span.te : span.se;
+                        float a = floorf(value(ends, x1) / 16), b = floorf(value(ends, std::max(x4 - 1, x1)) / 16);
+                        rowBounds[c] = std::max(bounds[c], std::min(std::min(a, b), bounds[c + 2]));
+                        rowBounds[c + 2] = std::min(bounds[c + 2], std::max(std::max(a, b), bounds[c]));
+                    }
 
                     // Add a quad over part of the row, with the edge coverage changing linearly between 2 points, or
                     // full coverage without them
@@ -2831,7 +2875,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                             out.place[1] = to;
                             out.place[2] = line;
                             out.place[3] = wInt;
-                            memcpy(out.bounds, converted[0].bounds, sizeof(out.bounds));
+                            memcpy(out.bounds, rowBounds, sizeof(out.bounds));
                             out.misc[0] = converted[0].color[3];
                             out.misc[1] = converted[0].attrib[0];
                             out.misc[2] = edge(from - EDGE_BIAS);
@@ -2857,6 +2901,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                             float z = value(span.ze, at);
                             GpuVertex &upper = out[end ? 3 : 0], &lower = out[end ? 2 : 1];
                             copyVertex(upper, converted[0]);
+                            memcpy(upper.bounds, rowBounds, sizeof(rowBounds));
                             place(upper, x, float(line), z, w);
                             upper.tex[0] = value(span.se, at) / 16 - margin;
                             upper.tex[1] = value(span.te, at) / 16 - margin;
