@@ -64,11 +64,13 @@ by its alpha (bit 24) use `screen_packed_alpha_under` or `screen_tiled_alpha_und
 
 A screen whose engine A shows a display capture through an affine background, like Pokemon Black 2's door transitions,
 is drawn with a `screen_affine` shader, one for each format of the high-res 3D frame and the capture, with and without
-2D blended over the 3D. Each one's first ALU clause does, for its pixel, what the merge, blend plane and mark passes
-(`screen_merge`, `screen_top`, `screen_mark`) would have left in their textures, and its second is a screen shader's,
-unchanged. `gen_affine.py` writes them, scheduling the first clause by the rules above; `check_affine.py` simulates
-each one against those passes followed by the screen shader, and the shader test does the same on the console. The
-passes are still used when a `screen_affine` shader can't load.
+2D blended over the 3D. When both inputs are tiled RGBA8 and the screen uses alpha blending,
+`screen_affine_tiled_alpha_wiiu` blends the two high-res colors directly in 6-bit channels. It decodes just one packed
+word per pixel, either the blend plane or the native fallback. The other variants prepare the inputs in one ALU clause
+and reuse the screen shader's arithmetic.
+
+`gen_affine.py` generates these shaders. `check_affine.py` and the console shader test compare them with the separate
+merge, blend plane and mark passes followed by the screen shader. Those passes remain available if a shader fails to load.
 
 They're drawn as one quad for each run of scanlines whose affine parameters follow from the line before, which is
 usually the whole screen: 192 one-scanline quads took the GPU 0.6 ms longer than one quad for the same pixels at 4x.
