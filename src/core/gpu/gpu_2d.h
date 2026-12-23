@@ -109,6 +109,8 @@ public:
     uint32_t *getFramebuffer() { return framebuffer; }
     int get3DShift() { return frameShiftSet ? frameShift3D : 0; }
     uint16_t getFrameFade() { return frameFade; }
+    uint16_t get3DFade() { return frameFade ? frameFade : markBright; }
+    bool brightens3D() { return markBright; }
     uint16_t getFrameBlend() { return frameBlend; }
     bool hasFrameBlends() { return frameBlends; }
     bool hasBlendLine(int line) { return blendLines[line]; }
@@ -189,6 +191,13 @@ private:
     bool frameShiftSet = false; // Whether a line of the frame has drawn 3D yet
     uint16_t frameFade = 0; // The master brightness of the frame's first line, which the high-res 3D is faded by
 
+    // With high-res 3D and no master brightness, engine A's 3D pixels that BLDCNT brightens or darkens keep their 3D mark,
+    // and the high-res 3D is faded the same way instead, as master brightness does it; that takes one brightness for the
+    // whole frame, so on such a frame 3D pixels that get another one, or none, are left at the DS's resolution
+    uint16_t frameBright = 0; // The brightness the frame's first line gives 3D pixels, in master brightness's form
+    uint16_t lineBright = 0; // The line being drawn's
+    uint16_t markBright = 0; // The brightness 3D pixels keep their marks with this frame, or 0 if none do
+
     // With high-res 3D, engine A's pixels that alpha blend a 2D pixel over 3D keep their native color, marked with bit 28,
     // and the 2D pixel goes in a plane of its own, so the frontend can blend it over the high-res 3D instead; that takes
     // one pair of blend factors for the whole frame, so lines with others are left at the DS's resolution
@@ -230,6 +239,7 @@ private:
     static uint32_t rgb5ToRgb6(uint32_t color);
 
     void drawLayers(int line);
+    template <bool keep3D> void blendLayers(uint32_t *blendRow);
     void skipLayers();
     void calcWinMasks(int line, int width);
     void drawBgPixel(int bg, int line, int x, uint32_t pixel);

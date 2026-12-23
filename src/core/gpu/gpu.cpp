@@ -318,13 +318,13 @@ void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
 
     // Keep this frame's capture and its high-res 3D frame, if it captured anything that can have 3D; a capture of
     // engine A's output also keeps this frame, whose engine A lines say which pixels showed 3D, unless engine A's lines
-    // went to both screens
+    // went to both screens, or its 3D pixels kept their marks through BLDCNT's brightness, which the capture has
     CaptureFrame &frame = captures[capture.current];
     if (frame.any) {
         freeFramebuffer(capture.hiRes);
         freeFramebuffer(capture.source);
         capture.hiRes = capture.source = nullptr;
-        if (buffers.hiRes3D && (frame.from3D || !mixed)) {
+        if (buffers.hiRes3D && (frame.from3D || (!mixed && !engineA->brightens3D()))) {
             capture.source = frame.from3D ? nullptr : shareFramebuffer(buffers.framebuffer);
             if (frame.from3D || capture.source)
                 capture.hiRes = shareFramebuffer(buffers.hiRes3D);
@@ -964,7 +964,7 @@ void Gpu::scanline355() {
                 // BG0HOFS scrolls the 3D layer, so the high-res frame is read moved by the scroll the 2D engine drew it
                 // with, as DS pixels; copying it moved here instead cost the console ~7.8 ms a frame
                 Gpu2D *engineA = fastFrame ? drawers[0] : &core->gpu2D[0];
-                buffers.fade3D = engineA->getFrameFade();
+                buffers.fade3D = engineA->get3DFade();
                 buffers.shift3D = engineA->get3DShift();
                 // Hand over the plane of 2D pixels engine A blended over 3D, moving the rows of lines sent with another
                 // display swap than the one it drew with, like their lines were; it has them only when engine A drew

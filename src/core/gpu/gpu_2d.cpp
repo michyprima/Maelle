@@ -299,10 +299,17 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
     // Get the alpha blending factors, up to 16, which mark pixels blended over 3D when they're the frame's
     uint16_t blend = std::min(bldAlpha & 0x1F, 16) | (std::min((bldAlpha >> 8) & 0x1F, 16) << 8);
 
+    // Get the brightness BLDCNT gives the 3D layer (BG0) as a first target, in master brightness's form, or 0 for none
+    uint16_t bright = 0;
+    if (uint16_t mode = (bldCnt >> 6) & 0x3; mode >= 2 && (bldCnt & BIT(0)) && bldY)
+        bright = (mode == 2 ? 0x4000 : 0x8000) | bldY;
+
     if (line == 0) {
         frameShiftSet = false;
         frameFade = fade;
         frameBlend = blend;
+        frameBright = bright;
+        markBright = (engine == 0 && !fade && core->gpu3DRenderer.getScale() > 1) ? bright : 0;
         if (frameBlends) {
             memset(blendLines, 0, sizeof(blendLines));
             frameBlends = false;
@@ -314,6 +321,7 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
         }
     }
     markBlends = (engine == 0 && blend == frameBlend && fade == frameFade && core->gpu3DRenderer.getScale() > 1);
+    lineBright = bright;
 
     // Build the layers unless nothing would see them, when the display shows something else and engine A's
     // display capture doesn't take them
@@ -508,7 +516,35 @@ void Gpu2D::drawLayers(int line) {
     // A 2D pixel showing a capture's 3D keeps its bit 29, so the capture's high-res frame can be blended instead of it
     uint32_t *blendRow = (markBlends && !nativeLine3D && blendPlane) ? &blendPlane[line * 256] : nullptr;
 
-    // Blend the layers to form the final image
+    // On a frame whose high-res 3D is faded by BLDCNT's brightness, a line where every 3D pixel gets that brightness, with
+    // no window, no second target 3D could blend with and no capture shown through a background, keeps the 3D pixels'
+    // alpha and mark, see blendLayers; other lines lose their marks
+    bool unmark = markBright && (lineBright != markBright || (dispCnt & 0xE000) || (bldCnt & 0x3F00) ||
+        captureLines[line].used);
+    bool keep3D = markBright && !unmark;
+
+    // Blend the layers to form the final image, with the code keeping 3D pixels' marks through brightness only where
+    // that's needed, so other lines run without it
+    if (keep3D)
+        blendLayers<true>(blendRow);
+    else
+        blendLayers<false>(blendRow);
+
+    // Those lines' marked pixels would be faded by it too, so they show at the DS's resolution instead
+    if (unmark) {
+        for (int i = 0; i < 256; i++) {
+            uint32_t pixel = layers[0][i];
+            layers[0][i] = (pixel & BIT(26)) ? (pixel & 0x3FFFF) : (pixel & ~(BIT(28) | BIT(29)));
+        }
+    }
+
+    EP_ADD_EMU(EP_2D_BLEND, blend);
+}
+
+template <bool keep3D> void Gpu2D::blendLayers(uint32_t *blendRow) {
+    // Blend engine A's or B's layers into the line's final 18-bit colors, see drawLayers; with keep3D, 3D pixels keep
+    // their alpha and mark through brightness, through a mask that 2D pixels have none of the bits of here
+    const uint32_t keepMask = keep3D ? (0xFC0000 | BIT(26)) : 0;
     for (int mode = (bldCnt >> 6) & 0x3, i = 0; i < 256; i++) {
         // Check if blending can/should be performed
         if (layers[0][i] & BIT(26)) { // 3D pixel
@@ -581,7 +617,7 @@ void Gpu2D::drawLayers(int line) {
                 uint8_t r = (layers[0][i] >> 0) & 0x3F; r += (63 - r) * bldY / 16;
                 uint8_t g = (layers[0][i] >> 6) & 0x3F; g += (63 - g) * bldY / 16;
                 uint8_t b = (layers[0][i] >> 12) & 0x3F; b += (63 - b) * bldY / 16;
-                layers[0][i] = (b << 12) | (g << 6) | r;
+                layers[0][i] = (layers[0][i] & keepMask) | (b << 12) | (g << 6) | r;
             }
             continue;
 
@@ -590,13 +626,12 @@ void Gpu2D::drawLayers(int line) {
                 uint8_t r = (layers[0][i] >> 0) & 0x3F; r -= r * bldY / 16;
                 uint8_t g = (layers[0][i] >> 6) & 0x3F; g -= g * bldY / 16;
                 uint8_t b = (layers[0][i] >> 12) & 0x3F; b -= b * bldY / 16;
-                layers[0][i] = (b << 12) | (g << 6) | r;
+                layers[0][i] = (layers[0][i] & keepMask) | (b << 12) | (g << 6) | r;
             }
             continue;
         }
     }
 
-    EP_ADD_EMU(EP_2D_BLEND, blend);
 }
 
 void Gpu2D::skipLayers() {
