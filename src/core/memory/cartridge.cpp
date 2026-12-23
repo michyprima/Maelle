@@ -221,7 +221,7 @@ void Cartridge::loadRomSection(size_t offset, size_t size) {
     }
 }
 
-void Cartridge::readRomFile(FILE *file, uint8_t *data, size_t offset, size_t size) {
+void Cartridge::readRomFile(FILE *file, uint8_t *data, size_t offset, size_t size, size_t *position) {
     // Let other file access go first, since this is called block after block while a ROM loads, and taking the lock
     // right back each time would keep them waiting until it's all loaded
     while (fileLock().contended())
@@ -229,8 +229,11 @@ void Cartridge::readRomFile(FILE *file, uint8_t *data, size_t offset, size_t siz
 
     // Read data from the ROM file, with 0xFFs past the end
     std::lock_guard<FileLock> guard(fileLock());
-    fseek(file, offset, SEEK_SET);
+    // The streaming worker owns its file and can continue sequential reads without seeking.
+    if (!position || offset != *position)
+        fseek(file, offset, SEEK_SET);
     size_t count = fread(data, sizeof(uint8_t), size, file);
+    if (position) *position = count == size ? offset + count : size_t(-1);
     memset(&data[count], 0xFF, size - count);
 }
 
@@ -343,6 +346,7 @@ bool Cartridge::startRomLoad() {
     }
 
     // When streaming, the game starts right away, so load the start of the ROM, which has the header and secure area
+    patchBlocks = !core->dsiMode && core->dldi.isHomebrew();
     loadRomBlocks(0, std::min<size_t>(blocks, (0x8200 + BLOCK_SIZE - 1) / BLOCK_SIZE));
     loadThread = new WorkerThread(WorkerThread::CORE_2, &Cartridge::runRomLoad, this);
     return true;
@@ -418,6 +422,7 @@ void Cartridge::ensureLoaded(size_t offset, size_t size) {
         // Let the file's worker handle the miss too, sleeping until it publishes the completed block
         std::unique_lock<std::mutex> lock(loadMutex);
         loadWant = block;
+        loadWantEnd = (end + BLOCK_SIZE - 1) / BLOCK_SIZE;
         loadCond.wait(lock, [&] { return romBlocks[block].load(std::memory_order_acquire) == 2; });
         loadWant = size_t(-1);
         HB_SET(HB_ROM_WAIT_BLOCK, 0);
@@ -427,17 +432,20 @@ void Cartridge::ensureLoaded(size_t offset, size_t size) {
 }
 
 void Cartridge::loadRomBlocks(size_t first, size_t count) {
-    // Read and patch privately: file I/O and DLDI patches must not touch blocks already published to the emulator
-    // Include the preceding driver's tail and enough lookahead to patch drivers crossing the end of this read
-    alignas(64) uint8_t data[BLOCK_SIZE * PREFETCH_BLOCKS * 2 + 0x200];
     size_t start = first * BLOCK_SIZE;
     size_t size = std::min(count * BLOCK_SIZE, (size_t)romSize - start);
-    size_t back = first ? 0x100 : 0;
-    readRomFile(loadFile, data, start - back, size + back + 0x100);
-
-    if (!core->dsiMode)
+    if (!patchBlocks) {
+        // Only unpublished blocks are claimed, so unpatched reads can go straight into the ROM.
+        readRomFile(loadFile, &rom[start], start, size, &loadPosition);
+    }
+    else {
+        // Patch privately so drivers crossing either boundary can't change already published blocks.
+        alignas(64) uint8_t data[BLOCK_SIZE * STREAM_BLOCKS + 0x200];
+        size_t back = first ? 0x100 : 0;
+        readRomFile(loadFile, data, start - back, size + back + 0x100);
         core->dldi.patchRom(data, start - back, size + back);
-    memcpy(&rom[start], &data[back], size);
+        memcpy(&rom[start], &data[back], size);
+    }
     for (size_t i = first; i < first + count; i++)
         romBlocks[i].store(2, std::memory_order_release);
     blocksLoaded += count;
@@ -452,18 +460,19 @@ void Cartridge::runRomLoad() {
         size_t first, count = 1;
         {
             std::lock_guard<std::mutex> guard(loadMutex);
-            if (loadWant < blocks && romBlocks[loadWant].load(std::memory_order_acquire) != 2) {
-                first = loadWant;
-            }
-            else {
+            // Batch the requested range (e.g. the ARM9 binary), but keep background reads short so
+            // a new request doesn't wait behind a large read. Homebrew patches need the small scratch buffer.
+            bool urgent = loadWant < blocks && romBlocks[loadWant].load(std::memory_order_acquire) != 2;
+            if (!urgent) {
                 while (block < blocks && romBlocks[block].load(std::memory_order_acquire) == 2) block++;
                 if (block == blocks) break;
-                first = block;
-                while (count < PREFETCH_BLOCKS * 2 && first + count < blocks &&
-                        romBlocks[first + count].load(std::memory_order_acquire) == 0)
-                    count++;
-                block += count;
             }
+            first = urgent ? loadWant : block;
+            size_t limit = urgent && !patchBlocks ? LOAD_PIECE / BLOCK_SIZE : STREAM_BLOCKS;
+            size_t end = std::min(first + limit, urgent ? loadWantEnd : blocks);
+            while (first + count < end && romBlocks[first + count].load(std::memory_order_acquire) == 0)
+                count++;
+            if (!urgent) block += count;
             for (size_t i = first; i < first + count; i++)
                 romBlocks[i].store(1, std::memory_order_relaxed);
         }

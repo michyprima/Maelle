@@ -97,7 +97,7 @@ protected:
     void setRomLoaded() { romLoaded.store(true, std::memory_order_release); }
     bool takeKeptRom();
     bool startRomLoad();
-    void readRomFile(FILE *file, uint8_t *data, size_t offset, size_t size);
+    void readRomFile(FILE *file, uint8_t *data, size_t offset, size_t size, size_t *position = nullptr);
     void waitRomLoad();
     void ensureLoaded(size_t offset, size_t size);
 
@@ -150,7 +150,11 @@ private:
     std::atomic<uint8_t> *romBlocks = nullptr; // For each block: 0 = not loaded, 1 = loading, 2 = loaded
     std::atomic<bool> romLoaded{false}, stopLoad{false};
     size_t blocksLoaded = 0; // Only changed by the loading thread, once it's started
-    size_t loadWant = size_t(-1);
+    static constexpr size_t LOAD_PIECE = 0x100000;
+    static constexpr size_t STREAM_BLOCKS = PREFETCH_BLOCKS * 2;
+    size_t loadWant = size_t(-1), loadWantEnd = 0;
+    bool patchBlocks = false;
+    size_t loadPosition = size_t(-1);
     std::mutex loadMutex;
     std::condition_variable loadCond;
     FILE *loadFile = nullptr;

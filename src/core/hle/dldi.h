@@ -43,6 +43,7 @@ public:
     void patchRom(uint8_t *rom, uint32_t offset, uint32_t size);
     bool isPatched() { return patched; }
     void setPatched() { patched = true; }
+    bool isHomebrew() const { return homebrew; }
     void setHomebrew(bool value) { homebrew = value; }
 
     int startup();
