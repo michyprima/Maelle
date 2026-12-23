@@ -17,6 +17,7 @@
     along with Maelle. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -284,6 +285,21 @@ bool Jit::endsBlock(uint32_t op, bool thumb) {
     return false;
 }
 
+void JitPage::updateReuse(JitBlock *block, bool add) {
+    // Entry stubs have no entries of their own. Only index instructions after the first.
+    if (!block->code || block->entries.size() < 2 || block->hle || block->guard) return;
+    if (reuse.empty()) reuse.resize(0x1000 / REUSE_SIZE);
+    unsigned start = block->address & 0xFFF;
+    unsigned step = block->thumb ? 2 : 4;
+    unsigned first = (start + step) / REUSE_SIZE;
+    unsigned last = (start + (block->entries.size() - 1) * step) / REUSE_SIZE;
+    for (unsigned i = first; i <= last; i++) {
+        auto &bucket = reuse[i];
+        if (add) bucket.push_back(block);
+        else bucket.erase(std::find(bucket.begin(), bucket.end(), block));
+    }
+}
+
 JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index, uint32_t guardPrev) {
     JS_START(newStart);
     JitBlock *block = new JitBlock();
@@ -307,9 +323,13 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index, u
     // If this starts in the middle of a block with generated code, reuse that block's code from there
     // Its instructions are the same, so only a small entry point is needed instead of another copy
     JS_START(reuseStart);
-    for (size_t i = 0; page >= 0 && hle < 0 && !block->guard && i < pages[page].blocks.size(); i++) {
-        JitBlock *other = pages[page].blocks[i];
-        if (other->hle || other->guard || other->thumb != thumb || !other->code || host <= other->start || host >= other->end) continue;
+    const std::vector<JitBlock*> *candidates = nullptr;
+    if (page >= 0 && hle < 0 && !block->guard && pages[page].covered[(uintptr_t(host) & 0xFFF) >> 1] &&
+        !pages[page].reuse.empty())
+        candidates = &pages[page].reuse[(address & 0xFFF) / JitPage::REUSE_SIZE];
+    for (size_t i = 0; candidates && i < candidates->size(); i++) {
+        JitBlock *other = (*candidates)[i];
+        if (other->thumb != thumb || host <= other->start || host >= other->end) continue;
         size_t skip = (host - other->start) / step;
         if ((host - other->start) % step || other->address + skip * step != address) continue;
         if (void *code = generateEntry(block, other, skip)) {
@@ -402,6 +422,7 @@ JitBlock *Jit::compile(uint32_t address, bool thumb, uint8_t *host, int index, u
     JS_START(generateStart);
     if (!block->code) block->code = generate(block);
     if (block->code) joinChunk(block);
+    if (page >= 0) pages[page].updateReuse(block, true);
     JS_ADD(JS_GENERATE, generateStart);
     return block;
 }
@@ -423,6 +444,7 @@ void Jit::retire(JitBlock *block) {
 
         // Take the block out of the coverage counts, or count the remaining blocks again if they were saturated
         JitPage &p = pages[page];
+        p.updateReuse(block, false);
         if (p.saturated) {
             memset(p.covered, 0, sizeof(p.covered));
             p.saturated = false;

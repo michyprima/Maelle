@@ -144,6 +144,11 @@ struct alignas(16) JitCacheEntry {
 // update its own range; counts stop at 255, and a page that reached that is recounted when blocks are retired
 struct JitPage {
     std::vector<JitBlock*> blocks;
+    // Generated blocks with interior entry points, in page order, by guest address within the page
+    static constexpr unsigned REUSE_SIZE = 128;
+    std::vector<std::vector<JitBlock*>> reuse;
+    void updateReuse(JitBlock *block, bool add);
+
     uint8_t covered[0x1000 / 2] = {};
     bool saturated = false;
     uint16_t overwrites = 0; // Writes over its code since the page last got code
