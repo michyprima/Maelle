@@ -1193,12 +1193,14 @@ void CartridgeNds::bootDsiWare() {
     // since entries can only refer back
     // Entries are a drive letter, flags, access rights, then a name and a path; the physical NAND partitions are always
     // there, with no access for titles that aren't system ones
+    // Photos are given in full, as the DSi menu does; the title's own SDK then takes away the rights its header doesn't
+    // ask for (1B4h bits 11 and 12), and can't add any, so Brain Age Express: Arts & Letters needs them here
     struct Device { char letter; uint8_t flags, access; std::string name, path; };
     std::vector<Device> devices = {
         { 'A', 0x81, 0x00, "nand", "/" },
         { 'B', 0xA1, 0x00, "nand2", "/" },
         { 'D', 0x11, 0x04, "shared1", "nand:/shared1" },
-        { 'F', 0x31, 0x00, "photo", "nand2:/photo" },
+        { 'F', 0x31, 0x06, "photo", "nand2:/photo" },
         { 'I', 0x00, 0x06, "sdmc", "/" },
     };
     for (int i = 0; i < 2; i++) {
