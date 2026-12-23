@@ -25,8 +25,13 @@
 #   nopool       frametime without the GPU 3D renderer's pool of textures, to time creating and freeing them
 #   framewalk    framelog, holding Up for frames 10-239 after each state load and quick-loading again at frame 300, five
 #                times, so two builds can be compared on the same frames of a walk; the game's Up isn't read from controllers
+#   slotswalk    frameslots, walking like framewalk, so two builds' slots can be compared on the same frames
+#   slotsprior   slotswalk with the GPU 3D renderer waiting for the GPU to go idle before each frame, as in timeline,
+#                recording that wait as each frame's GPU build time, to tell queued GPU work from the frame's own
 #   zoomdump     Some screens of the first three runs of frames showing a display capture through an affine background,
-#                with everything that built them, in zoom-<run>-<frame>.bin
+#                with everything that built them, in zoom-<run>-<frame>.bin, every 4th screen of the first run and the
+#                10 after it in view-<frame>.bin, and each screen drawn by a screen_affine shader drawn through the passes
+#                it replaces too, with how many pixels differ in zoomcompare.txt and the first few that do in compare-*.bin
 #   framelog     The time of every emulator and UI frame in framelog.bin, cheap enough to measure dropped frames
 #                and what a change costs; tests/framelog/report.py sums it up and compares two of them,
 #                and tests/framelog/arm9speed.py compares the two ARM9 Speed settings in one log
@@ -46,7 +51,7 @@ cd "$(dirname "$0")"
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro} DEVKITPPC=${DEVKITPPC:-/opt/devkitpro/devkitPPC}
 BASE='-g -Ofast -fno-allow-store-data-races -flto -ffunction-sections -DESPRESSO -mcpu=750 -meabi -mhard-float $(INCLUDE) -D__WIIU__ -D__WUT__ -DENDIAN_BIG -DNO_FDOPEN -DLOG_LEVEL=0'
 
-[ $# -gt 0 ] || { sed -n '2,43p' "$0"; exit 1; }
+[ $# -gt 0 ] || { sed -n '2,48p' "$0"; exit 1; }
 for variant in "$@"; do
     case $variant in
         heartbeat) flags='-DHEARTBEAT'; name=maelle-hb; title='Maelle Heartbeat' ;;
@@ -67,6 +72,7 @@ for variant in "$@"; do
         frameslots) flags='-DHEARTBEAT -DPROFILE_EMU -DNO_FRAME_SAMPLES'; name=maelle-frameslots; title='Maelle Frame Slots' ;;
         nopool) flags='-DHEARTBEAT -DPROFILE_EMU -DSLOW_GPU_REPORT -DGPU_NO_TEXTURE_POOL'; name=maelle-nopool; title='Maelle No Texture Pool' ;;
         framelog) flags='-DFRAME_LOG'; name=maelle-framelog; title='Maelle Frame Log' ;;
+        slotsprior) flags='-DHEARTBEAT -DPROFILE_EMU -DNO_FRAME_SAMPLES -DFRAME_LOG_WALK -DGPU_TIMELINE -DTRACE_GPU_PRIOR'; name=maelle-slotsprior; title='Maelle Slots Prior' ;;
         slotswalk) flags='-DHEARTBEAT -DPROFILE_EMU -DNO_FRAME_SAMPLES -DFRAME_LOG_WALK'; name=maelle-slotswalk; title='Maelle Slots Walk' ;;
         framewalk) flags='-DFRAME_LOG -DFRAME_LOG_WALK'; name=maelle-walk; title='Maelle Frame Walk' ;;
         audiocap) flags='-DFRAME_LOG -DAUDIO_CAPTURE'; name=maelle-audiocap; title='Maelle Audio Capture' ;;

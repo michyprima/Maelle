@@ -38,10 +38,23 @@ groups, and breaking one gives wrong results without an error, so a group follow
   ignores the channel each one names, while the GPU reads the word at that channel. So each literal operand gets a
   channel of its own, `.x` to `.w` in the order they come, even when two operands have the same value, which limits a
   group to four. Out of order, an operand silently reads another one's value: the packed-to-RGBA8 capture merge failed
-  on the console that way. Literals equal to 0, 0.5 and 1 become
-  inline constants and don't count, while other plain values like `0.25f` take the next free channel.
+  on the console that way. Literals equal to 0, 0.5 and 1 become inline constants and don't count, while other plain
+  values like `0.25f` take the next free channel.
 - Transcendental instructions (`RECIP_IEEE`, `LOG_IEEE`, `EXP_IEEE`) and kills get a group of their own.
 
 These are the rules Mesa's r600 driver follows with every bank swizzle left as the assembler sets it. Packed shaders
 gave the same frames as their unpacked versions on the console in Spirit Tracks, Pokemon Black and Pokemon Black 2,
 which `./build-wiiu-debug.sh gpucrc` checks.
+
+## Capture screens
+
+A screen whose engine A shows a display capture through an affine background, like Pokemon Black 2's door transitions,
+is drawn with a `screen_affine` shader, one for each format of the high-res 3D frame and the capture, with and without
+2D blended over the 3D. Each one's first ALU clause does, for its pixel, what the merge, blend plane and mark passes
+(`screen_merge`, `screen_top`, `screen_mark`) would have left in their textures, and its second is a screen shader's,
+unchanged. `gen_affine.py` writes them, scheduling the first clause by the rules above; `check_affine.py` simulates
+each one against those passes followed by the screen shader, and the shader test does the same on the console. The
+passes are still used when a `screen_affine` shader can't load.
+
+They're drawn as one quad for each run of scanlines whose affine parameters follow from the line before, which is
+usually the whole screen: 192 one-scanline quads took the GPU 0.6 ms longer than one quad for the same pixels at 4x.

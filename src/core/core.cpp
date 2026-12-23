@@ -104,7 +104,12 @@ void EmuProfile::recordFrame(uint32_t frame, uint32_t ringLevel, bool ringLow) {
         record.counts[i] = counts[i] - lastCounts[i];
         lastCounts[i] = counts[i];
     }
+#ifdef TRACE_GPU_PRIOR
+    // Debug: with GPU_TIMELINE, record how long the GPU took to finish work queued before each 3D frame as its build time
+    const HeartbeatSlot slots[4] = { HB_GPU_FRAMES, HB_GPU_PRIOR_US, HB_GPU_DRAW_US, HB_3D_WAIT_US };
+#else
     const HeartbeatSlot slots[4] = { HB_GPU_FRAMES, HB_GPU_BUILD_US, HB_GPU_DRAW_US, HB_3D_WAIT_US };
+#endif
     uint32_t *values[4] = { &record.gpuFrames, &record.gpuBuild, &record.gpuDraw, &record.wait3D };
     for (int i = 0; i < 4; i++) {
         uint32_t value = Heartbeat::values[slots[i]];

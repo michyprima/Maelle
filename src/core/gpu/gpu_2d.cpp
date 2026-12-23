@@ -972,7 +972,35 @@ void Gpu2D::drawExtended(int bg, int line) {
             // captured scanlines, the first 192 of the bitmap
             bool any = false;
             bool wrap = bgCnt[bg] & BIT(13);
-            for (int i = 0; i < 256; i++) {
+            if (bgPC[bg - 2] == 0) {
+                // Without rotation the line reads one row of the bitmap, so that row's checks are made once, and each
+                // pixel takes its 3D mark from the same row of the source, moving bit 26 up to bit 29
+                int y = rotscaleY >> 8;
+                if (wrap) y &= sizeY - 1;
+                if (!wrap && (y < 0 || y >= sizeY)) {
+                    rotscaleX += bgPA[bg - 2] * 256;
+                }
+                else {
+                    const uint32_t *row = (y < 192 && captured) ? &captured[y * 256] : nullptr;
+                    uint32_t all = (y < 192 && !captured) ? BIT(29) : 0;
+                    uint32_t rowBase = dataBase + y * sizeX * 2;
+                    uint32_t marks = 0;
+                    for (int i = 0; i < 256; i++) {
+                        int x = (rotscaleX += bgPA[bg - 2]) >> 8;
+                        if (wrap)
+                            x &= sizeX - 1;
+                        else if (x < 0 || x >= sizeX)
+                            continue;
+                        uint16_t pixel = core->memory.read<uint16_t>(0, rowBase + x * 2);
+                        if (!(pixel & BIT(15))) continue;
+                        uint32_t mark = row ? (row[x] & BIT(26)) << 3 : all;
+                        marks |= mark;
+                        drawBgPixel(bg, line, i, pixel | mark);
+                    }
+                    any = marks;
+                }
+            }
+            else for (int i = 0; i < 256; i++) {
                 int x = (rotscaleX += bgPA[bg - 2]) >> 8;
                 int y = (rotscaleY += bgPC[bg - 2]) >> 8;
                 if (wrap) {

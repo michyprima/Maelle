@@ -86,6 +86,10 @@ extern const uint8_t screen_packed_alpha_wiiu_gsh[], screen_tiled_alpha_wiiu_gsh
 extern const uint8_t screen_capture_wiiu_gsh[];
 extern const uint8_t screen_merge_wiiu_gsh[], screen_mark_wiiu_gsh[], screen_top_wiiu_gsh[];
 extern const uint8_t screen_merge_t2p_wiiu_gsh[], screen_merge_p2t_wiiu_gsh[];
+extern const uint8_t screen_affine_packed_wiiu_gsh[], screen_affine_packed_rgba8_wiiu_gsh[];
+extern const uint8_t screen_affine_packed_alpha_wiiu_gsh[], screen_affine_packed_alpha_rgba8_wiiu_gsh[];
+extern const uint8_t screen_affine_tiled_packed_wiiu_gsh[], screen_affine_tiled_wiiu_gsh[];
+extern const uint8_t screen_affine_tiled_alpha_packed_wiiu_gsh[], screen_affine_tiled_alpha_wiiu_gsh[];
 extern const uint8_t screen_gba_wiiu_gsh[];
 extern const uint8_t screen_blend_wiiu_gsh[];
 extern const uint8_t screen_sharp_wiiu_gsh[];
@@ -126,6 +130,11 @@ WHBGfxShaderGroup topGroup; // Puts it into a high-res copy of the blend plane, 
 // since the renderer draws some frames packed, depending on their 3D settings
 WHBGfxShaderGroup mergeT2PGroup, mergeP2TGroup;
 bool mergeReady = false, topReady = false, mergeT2PReady = false, mergeP2TReady = false;
+// The screen shaders that do those passes' work themselves, each pixel reading the capture where its scanline's quad says,
+// by whether the high-res 3D frame is in the renderer's RGBA8, whether 2D blends over it and whether the capture is RGBA8;
+// the passes are kept for when these can't load, and the shader test checks these against them
+WHBGfxShaderGroup affineGroups[2][2][2];
+bool affineReady[2][2][2] = {};
 WHBGfxShaderGroup gbaGroup; // Builds the GBA screen from the core's 15-bit frames, converting their colors
 WHBGfxShaderGroup blendGroup; // Draws native screens averaged with the last frame's, for ghosting
 WHBGfxShaderGroup sharpGroup; // Draws screens with the sharp filter
@@ -735,42 +744,61 @@ static bool initMerge() {
     return true;
 }
 
-static bool mergeCapture(int scale, void *screen, void *hiRes, bool hiResTiled, int hiResShift, void *capture,
-        void *blend, const CaptureOut &data) {
-    // Put the capture engine A shows through an affine background into a copy of the high-res 3D frame, on the pixels of
-    // the screen with bit 29, then copy the screen with those pixels marked as 3D; each scanline is a quad reading the
-    // capture where its entry says the background read it, from each high-res pixel's top left corner, like the core's
-    // CPU path, with a margin under a 512th of a high-res pixel so it's rounded down the same way
-    // The merged copy has the frame's format, so a capture in the other one is converted
-    // With a blend plane, its pixels that blend the capture over 3D get the capture's high-res color in a high-res copy of
-    // it, which needs the capture in the GPU renderer's format; return whether that was made
+static int captureLines(int scale, int hiResShift, const CaptureOut &data, bool join = true) {
+    // Fill this frame's quads for a capture engine A shows through an affine background, each reading the capture where
+    // its scanlines' entries say the background read it, from each high-res pixel's top left corner, like the core's CPU
+    // path, with a margin under a 512th of a high-res pixel so it's rounded down the same way; return how many there are
+    // Scanlines whose reference point moved on by PB and PD from the line before, as it does when nothing rewrites it,
+    // with the same parameters, share a quad, which the GPU draws much faster than a quad each; scanlines not showing the
+    // capture have no pixels reading it, so they join any quad. Without join, each scanline has its own, for timing
     int set = composeCurrent;
     float *positions = mergePositions[set], *coords = mergeCoords[set], *colors = mergeColors[set], *tops = topColors[set];
     float half = 0.5f / scale, margin = 1.0f / (512 * scale);
-    for (int y = 0; y < 192; y++) {
-        const CaptureLine &line = data.lines[y];
+    int quads = 0;
+    for (int top = 0; top < 192;) {
+        // The run's entry, as the first scanline showing the capture gives it, and that scanline
+        const CaptureLine *first = nullptr;
+        int from = top, bottom = top;
+        for (; bottom < 192 && (join || bottom == top); bottom++) {
+            const CaptureLine &line = data.lines[bottom];
+            if (!line.used) continue;
+            if (!first) {
+                first = &line;
+                from = bottom;
+                continue;
+            }
+            int lines = bottom - from;
+            if (line.pa != first->pa || line.pb != first->pb || line.pc != first->pc || line.pd != first->pd ||
+                    line.x != first->x + first->pb * lines || line.y != first->y + first->pd * lines) break;
+        }
+        // The reference point at the run's top scanline, moved back from the first one showing the capture
+        CaptureLine entry = first ? *first : CaptureLine();
+        float baseX = float(entry.x) - float(entry.pb) * (from - top), baseY = float(entry.y) - float(entry.pd) * (from - top);
         for (int corner = 0; corner < 4; corner++) {
             // Corners go clockwise from the top left, as in composePositions
             float x = (corner == 1 || corner == 2) ? 256 : 0;
-            float down = (corner >= 2) ? 1 : 0;
-            int v = y * 4 + corner;
+            float down = (corner >= 2) ? (bottom - top) : 0;
+            float y = top + down;
+            int v = quads * 4 + corner;
             positions[v * 2 + 0] = x / 128 - 1;
-            positions[v * 2 + 1] = 1 - (y + down) / 96;
+            positions[v * 2 + 1] = 1 - y / 96;
             coords[v * 2 + 0] = x / 256;
-            coords[v * 2 + 1] = (y + down) / 192;
+            coords[v * 2 + 1] = y / 192;
             // The screen pixel shown at this place of the frame, which the screen shaders read moved by the 3D scroll,
-            // then the same for the top pass, whose quads are the screen's own pixels
+            // then the same for the screen's own pixels, which the top pass and the capture screens read
             for (int pass = 0; pass < 2; pass++) {
                 float sx = x - (pass ? 0 : hiResShift), across = sx - half, along = down - half;
-                float u = line.x + line.pa * across + line.pb * along;
-                float w = line.y + line.pc * across + line.pd * along;
+                float u = baseX + entry.pa * across + entry.pb * along;
+                float w = baseY + entry.pc * across + entry.pd * along;
                 float *color = pass ? &tops[v * 4] : &colors[v * 4];
                 color[0] = (u / 256 + data.shift + margin) / 256;
                 color[1] = (w / 256 + margin) / 192;
                 color[2] = sx / 256;
-                color[3] = (y + down) / 192;
+                color[3] = y / 192;
             }
         }
+        quads++;
+        top = bottom;
     }
     DCFlushRange(positions, sizeof(mergePositions[0]));
     DCFlushRange(coords, sizeof(mergeCoords[0]));
@@ -780,6 +808,19 @@ static bool mergeCapture(int scale, void *screen, void *hiRes, bool hiResTiled, 
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, coords, sizeof(mergeCoords[0]));
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, colors, sizeof(mergeColors[0]));
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, tops, sizeof(topColors[0]));
+    return quads;
+}
+
+static bool mergeCapture(int scale, void *screen, void *hiRes, bool hiResTiled, int hiResShift, void *capture,
+        void *blend, const CaptureOut &data, bool join = true) {
+    // Put the capture engine A shows through an affine background into a copy of the high-res 3D frame, on the pixels of
+    // the screen with bit 29, then copy the screen with those pixels marked as 3D, reading it as captureLines says
+    // The merged copy has the frame's format, so a capture in the other one is converted
+    // With a blend plane, its pixels that blend the capture over 3D get the capture's high-res color in a high-res copy of
+    // it, which needs the capture in the GPU renderer's format; return whether that was made
+    int set = composeCurrent;
+    float *positions = mergePositions[set], *coords = mergeCoords[set], *colors = mergeColors[set], *tops = topColors[set];
+    int quads = captureLines(scale, hiResShift, data, join);
 
     GX2ColorBuffer &merged = mergeTargets[scale - 1][set];
     GX2SetViewport(0, 0, merged.surface.width, merged.surface.height, 0, 1);
@@ -797,7 +838,7 @@ static bool mergeCapture(int scale, void *screen, void *hiRes, bool hiResTiled, 
         GX2SetPixelTexture((GX2Texture*)textures[i], merge.pixelShader->samplerVars[i].location);
         GX2SetPixelSampler(&samplers[0], merge.pixelShader->samplerVars[i].location);
     }
-    GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 192 * 4, 0, 1);
+    GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, quads * 4, 0, 1);
     GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
         merged.surface.image, merged.surface.imageSize);
 
@@ -816,7 +857,7 @@ static bool mergeCapture(int scale, void *screen, void *hiRes, bool hiResTiled, 
             GX2SetPixelTexture((GX2Texture*)topInputs[i], topGroup.pixelShader->samplerVars[i].location);
             GX2SetPixelSampler(&samplers[0], topGroup.pixelShader->samplerVars[i].location);
         }
-        GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 192 * 4, 0, 1);
+        GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, quads * 4, 0, 1);
         GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
             target.surface.image, target.surface.imageSize);
     }
@@ -889,17 +930,39 @@ static void dumpSurface(FILE *file, uint32_t tag, const GX2Surface &surface, boo
         fwrite(&((uint32_t*)copy.image)[y * copy.pitch], 4, surface.width, file);
     if (!linear) MEMFreeToDefaultHeap(copy.image);
 }
+
+static bool readSurface(const GX2Surface &surface, std::vector<uint32_t> &out) {
+    // Copy a tiled surface's pixels to the CPU as rows of words, through a linear copy on the GPU
+    GX2Surface copy = surface;
+    copy.use = GX2_SURFACE_USE_TEXTURE;
+    copy.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+    copy.swizzle = 0;
+    copy.mipLevels = 1;
+    GX2CalcSurfaceSizeAndAlignment(&copy);
+    copy.image = MEMAllocFromDefaultHeapEx(copy.imageSize, copy.alignment);
+    if (!copy.image) return false;
+    GX2CopySurface(&surface, 0, 0, &copy, 0, 0);
+    GX2DrawDone();
+    DCInvalidateRange(copy.image, copy.imageSize);
+    out.resize(surface.width * surface.height);
+    for (uint32_t y = 0; y < surface.height; y++)
+        memcpy(&out[y * surface.width], &((uint32_t*)copy.image)[y * copy.pitch], surface.width * 4);
+    MEMFreeToDefaultHeap(copy.image);
+    return true;
+}
 #endif
 
 void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high,
         void *hiResCapture, int hiResCaptureShift, void *captureSource) {
 #ifdef CAPTURE_DUMP
     // Debug: for the first three runs of frames showing a capture through an affine background, write some of their
-    // screens and everything that built them to zoom-<run>-<frame>.bin
-    static int mergeRun = 0, topRun = 0, runs = 0;
-    int dumpScreen = -1, dumpIndex = 0;
+    // screens and everything that built them to zoom-<run>-<frame>.bin, and for the first run, every 4th screen and the
+    // 10 after it ends, to view-<frame>.bin
+    static int mergeRun = 0, topRun = 0, runs = 0, viewScreen = -1, viewAfter = 0;
+    int dumpScreen = -1, dumpIndex = 0, dumpIndexes[2] = {};
     void *dumpNative = nullptr, *dumpBlend = nullptr;
-    bool dumpTop = false;
+    bool dumpTop = false, dumpFused = false;
+    int dumpQuads = 0;
 #endif
     // Build both screens into the next targets, at the selected scale if high, putting the high-res 3D over the screen it's
     // on, read moved across by a scrolled 3D layer's shift, and the high-res 3D of a capture over the other screen's
@@ -928,9 +991,25 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
         void *screen = i ? bottom : top;
         void *screenHiResFrame = hiRes;
         void *blendTexture = blendTextures[i];
+        // With a screen shader for its formats, that's done as the screen is drawn instead, with captureLines' quads
+        bool affine = hasHiRes && packed && scale > 1 && hiResScreens == (1 << i) && captureData.affine &&
+            captureData.affineHalf == i && hiResCapture;
+        bool affineAlpha = affine && blendTexture && (hiResTiled ? tiledAlphaReady : packedAlphaReady);
+        WHBGfxShaderGroup *affineShaders = (affine && affineReady[hiResTiled][affineAlpha][captureData.tiled]) ?
+            &affineGroups[hiResTiled][affineAlpha][captureData.tiled] : nullptr;
         bool mergeFormats = (captureData.tiled == hiResTiled) || (captureData.tiled ? mergeT2PReady : mergeP2TReady);
-        if (hasHiRes && packed && scale > 1 && hiResScreens == (1 << i) && captureData.affine &&
-                captureData.affineHalf == i && hiResCapture && mergeFormats && mergeReady && initMerge()) {
+        int affineQuads = 0;
+        if (affineShaders) {
+            affineQuads = captureLines(scale, hiResShift, captureData);
+#ifdef CAPTURE_DUMP
+            dumpQuads = affineQuads;
+            dumpScreen = i;
+            dumpNative = screen;
+            dumpBlend = blendTexture;
+            dumpFused = true;
+#endif
+        }
+        else if (affine && mergeFormats && mergeReady && initMerge()) {
 #ifdef CAPTURE_DUMP
             dumpScreen = i;
             dumpNative = screen;
@@ -960,8 +1039,8 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
         bool tiled = (hasHiRes && hiResTiled) || (captureShader && captureData.tiled);
         // A frame whose engine A blended 2D pixels over 3D has shaders of their own, which blend them over the high-res 3D
         bool alpha = packed && hasHiRes && blendTexture && (tiled ? tiledAlphaReady : packedAlphaReady);
-        WHBGfxShaderGroup &screenShaders = tiled ? (alpha ? tiledAlphaGroup : tiledGroup) : captureShader ? captureGroup :
-            alpha ? packedAlphaGroup : shaders;
+        WHBGfxShaderGroup &screenShaders = affineShaders ? *affineShaders : tiled ? (alpha ? tiledAlphaGroup : tiledGroup) :
+            captureShader ? captureGroup : alpha ? packedAlphaGroup : shaders;
         GX2SetFetchShader(&screenShaders.fetchShader);
         GX2SetVertexShader(screenShaders.vertexShader);
         GX2SetPixelShader(screenShaders.pixelShader);
@@ -975,7 +1054,12 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
         GX2SetPixelUniformReg(0, alpha ? 8 : 4, offset);
         GX2SetPixelTexture(screenHiRes, screenShaders.pixelShader->samplerVars[1].location);
         GX2SetPixelSampler(&samplers[0], screenShaders.pixelShader->samplerVars[1].location);
-        if (captureShader || tiled) {
+        if (affineShaders) {
+            // The capture shown through the affine background is the third
+            GX2SetPixelTexture((GX2Texture*)hiResCapture, screenShaders.pixelShader->samplerVars[2].location);
+            GX2SetPixelSampler(&samplers[0], screenShaders.pixelShader->samplerVars[2].location);
+        }
+        else if (captureShader || tiled) {
             // Live pixels have bit 26 in the screen itself. Captures check
             // bit 27 on screen and bit 26 in the original source.
             void *source = captureShader ? captureSource : screen;
@@ -988,22 +1072,120 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
             GX2SetPixelTexture((GX2Texture*)blendTexture, location);
             GX2SetPixelSampler(&samplers[0], location);
         }
-        GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+        if (affineShaders) {
+            // Quads covering runs of scanlines, whose vertex colors say where the capture is read, as for the top pass
+            int set = composeCurrent;
+            GX2SetAttribBuffer(0, sizeof(mergePositions[0]), 2 * sizeof(float), mergePositions[set]);
+            GX2SetAttribBuffer(1, sizeof(mergeCoords[0]), 2 * sizeof(float), mergeCoords[set]);
+            GX2SetAttribBuffer(2, sizeof(topColors[0]), 4 * sizeof(float), topColors[set]);
+            GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, affineQuads * 4, 0, 1);
+            GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
+            GX2SetAttribBuffer(1, sizeof(composeCoords), 2 * sizeof(float), composeCoords);
+            GX2SetAttribBuffer(2, sizeof(composeColors), 4 * sizeof(float), composeColors);
+        }
+        else {
+            GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+        }
         GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
             target.surface.image, target.surface.imageSize);
         composedLast[i] = composed[i];
         composed[i] = &composeTextures[index][i][composeCurrent];
 #ifdef CAPTURE_DUMP
         if (dumpScreen == i) dumpIndex = index;
+        dumpIndexes[i] = index;
 #endif
     }
 #ifdef CAPTURE_DUMP
+    auto dumpView = [&](int screen, int frame) {
+        char name[96];
+        snprintf(name, sizeof(name), "%s/wiiu/apps/maelle/view-%03d.bin", WHBGetSdCardMountPath(), frame);
+        if (FILE *file = fopen(name, "wb")) {
+            uint32_t header[] = { 0x5A4D5632, (uint32_t)scale, (uint32_t)screen, (uint32_t)frame };
+            fwrite(header, sizeof(header), 1, file);
+            dumpSurface(file, 'OUT ', composeTargets[dumpIndexes[screen]][screen][composeCurrent].surface, false);
+            fclose(file);
+        }
+    };
+    if (dumpFused && dumpScreen >= 0 && runs < 3 && initMerge()) {
+        // Draw the same screen through the passes the shader replaced, from the same inputs, into a spare target, and
+        // log how many of its pixels differ from what the shader drew, keeping the first few that do
+        static GX2ColorBuffer spareTargets[4];
+        static GX2Texture spareTextures[4];
+        static bool spareMade[4] = {};
+        static FILE *compareLog = nullptr;
+        static int compareDumps = 0;
+        int set = composeCurrent;
+        if (!spareMade[scale - 1])
+            spareMade[scale - 1] = initTarget(spareTargets[scale - 1], spareTextures[scale - 1], 256 * scale, 192 * scale);
+        if (!compareLog) compareLog = fopen((Settings::basePath + "/zoomcompare.txt").c_str(), "w");
+        if (spareMade[scale - 1] && compareLog) {
+            bool alpha = dumpBlend && (hiResTiled ? tiledAlphaReady : packedAlphaReady);
+            // The passes with a quad per scanline, so joined quads are checked too; the shader's draw reads the same
+            // vertex buffers, so it has to be done with them first
+            GX2DrawDone();
+            bool top = mergeCapture(scale, dumpNative, hiRes, hiResTiled, hiResShift, hiResCapture, dumpBlend, captureData,
+                false);
+            GX2ColorBuffer &spare = spareTargets[scale - 1];
+            WHBGfxShaderGroup &group = hiResTiled ? (alpha ? tiledAlphaGroup : tiledGroup) :
+                (alpha ? packedAlphaGroup : packedGroup);
+            GX2SetViewport(0, 0, spare.surface.width, spare.surface.height, 0, 1);
+            GX2SetScissor(0, 0, spare.surface.width, spare.surface.height);
+            GX2SetColorBuffer(&spare, GX2_RENDER_TARGET_0);
+            GX2SetFetchShader(&group.fetchShader);
+            GX2SetVertexShader(group.vertexShader);
+            GX2SetPixelShader(group.pixelShader);
+            GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
+            GX2SetAttribBuffer(1, sizeof(composeCoords), 2 * sizeof(float), composeCoords);
+            GX2SetAttribBuffer(2, sizeof(composeColors), 4 * sizeof(float), composeColors);
+            float offset[] = { hiResShift / 256.0f, 1.0f / 8, 1, 0, 0, 0, 0, 0 };
+            setFade(&offset[2], hiResFade);
+            if (alpha) setBlend(&offset[4], hiResBlend);
+            GX2SetPixelUniformReg(0, alpha ? 8 : 4, offset);
+            void *blendInput = top ? (void*)&topTextures[scale - 1][set] : dumpBlend;
+            void *inputs[] = { &markTextures[set], &mergeTextures[scale - 1][set], hiResTiled ? (void*)&markTextures[set] :
+                blendInput, blendInput };
+            for (uint32_t t = 0; t < group.pixelShader->samplerVarCount; t++) {
+                GX2SetPixelTexture((GX2Texture*)inputs[t], group.pixelShader->samplerVars[t].location);
+                GX2SetPixelSampler(&samplers[0], group.pixelShader->samplerVars[t].location);
+            }
+            GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+            GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
+                spare.surface.image, spare.surface.imageSize);
+            std::vector<uint32_t> fused, passes;
+            if (readSurface(composeTargets[dumpIndex][dumpScreen][set].surface, fused) && readSurface(spare.surface, passes)) {
+                uint32_t differ = 0, first = 0;
+                for (uint32_t k = 0; k < fused.size(); k++)
+                    if (fused[k] != passes[k] && !differ++) first = k;
+                fprintf(compareLog, "%u run %d frame %d scale %d shift %d tiled %d capture %d alpha %d top %d quads %d: %u of %u differ",
+                    core->gpu.lastFrameId, runs, mergeRun + 1, scale, hiResShift, hiResTiled, captureData.tiled, alpha, top,
+                    dumpQuads, differ, (uint32_t)fused.size());
+                if (differ) fprintf(compareLog, ", first at %u,%u: %08X, passes %08X", first % spare.surface.width,
+                    first / spare.surface.width, fused[first], passes[first]);
+                fprintf(compareLog, "\n");
+                fflush(compareLog);
+                char name[96];
+                snprintf(name, sizeof(name), "%s/wiiu/apps/maelle/compare-%d-%03d.bin", WHBGetSdCardMountPath(), runs,
+                    mergeRun + 1);
+                if (FILE *file = (differ && compareDumps < 4) ? fopen(name, "wb") : nullptr) {
+                    compareDumps++;
+                    uint32_t header[] = { 0x5A4D4333, (uint32_t)scale, spare.surface.width, spare.surface.height };
+                    fwrite(header, sizeof(header), 1, file);
+                    fwrite(fused.data(), 4, fused.size(), file);
+                    fwrite(passes.data(), 4, passes.size(), file);
+                    fclose(file);
+                }
+            }
+        }
+    }
     if (dumpScreen < 0) {
-        if (mergeRun) runs++;
+        if (mergeRun && !runs++) viewAfter = 10;
+        if (viewAfter && viewScreen >= 0) dumpView(viewScreen, 1000 - viewAfter--);
         mergeRun = topRun = 0;
     }
     else {
         mergeRun++;
+        viewScreen = dumpScreen;
+        if (!runs && mergeRun % 4 == 1) dumpView(dumpScreen, mergeRun);
         if (dumpTop) topRun++;
         bool dump = runs < 3 && ((!dumpTop && (mergeRun == 10 || mergeRun == 50 || mergeRun == 100 || mergeRun == 150)) ||
             (dumpTop && (topRun == 2 || topRun == 12 || topRun == 24)));
@@ -1019,8 +1201,10 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
             dumpSurface(file, 'NATV', ((GX2Texture*)dumpNative)->surface, true);
             dumpSurface(file, 'LIVE', ((GX2Texture*)hiRes)->surface, !hiResTiled);
             dumpSurface(file, 'CAPT', ((GX2Texture*)hiResCapture)->surface, !captureData.tiled);
-            dumpSurface(file, 'MERG', mergeTargets[scale - 1][set].surface, false);
-            dumpSurface(file, 'MARK', markTargets[set].surface, false);
+            if (!dumpFused) {
+                dumpSurface(file, 'MERG', mergeTargets[scale - 1][set].surface, false);
+                dumpSurface(file, 'MARK', markTargets[set].surface, false);
+            }
             if (dumpBlend) dumpSurface(file, 'BLND', ((GX2Texture*)dumpBlend)->surface, true);
             if (dumpTop) dumpSurface(file, 'TOPP', topTargets[scale - 1][set].surface, false);
             fclose(file);
@@ -1120,7 +1304,10 @@ static void shaderTiming(FILE *file) {
     uint32_t *native = (uint32_t*)MEMAllocFromDefaultHeapEx(256 * 192 * 4, 0x1000);
     uint32_t *plane = (uint32_t*)MEMAllocFromDefaultHeapEx(256 * 192 * 4, 0x1000);
     uint32_t *hiRes = (uint32_t*)MEMAllocFromDefaultHeapEx(1024 * 768 * 4, 0x1000);
-    if (!native || !plane || !hiRes || !ConsoleUI::composeReady) {
+    // For the capture screens as a door transition uses them: a capture of its own and a screen showing it everywhere
+    uint32_t *captured = (uint32_t*)MEMAllocFromDefaultHeapEx(1024 * 768 * 4, 0x1000);
+    uint32_t *showing = (uint32_t*)MEMAllocFromDefaultHeapEx(256 * 192 * 4, 0x1000);
+    if (!native || !plane || !hiRes || !captured || !showing || !ConsoleUI::composeReady) {
         fprintf(file, "Timing: not enough memory\n");
         return;
     }
@@ -1134,6 +1321,12 @@ static void shaderTiming(FILE *file) {
     DCFlushRange(native, 256 * 192 * 4);
     DCFlushRange(plane, 256 * 192 * 4);
     DCFlushRange(hiRes, 1024 * 768 * 4);
+    for (uint32_t i = 0; i < 1024 * 768; i++)
+        captured[i] = testHash(i + 555) | 0xFC;
+    for (uint32_t i = 0; i < 256 * 192; i++)
+        showing[i] = (testHash(i + 3) & 0x3FFFF) | BIT(29) | ((i & 1) ? BIT(28) : 0);
+    DCFlushRange(captured, 1024 * 768 * 4);
+    DCFlushRange(showing, 256 * 192 * 4);
     const int draws = 200;
     for (int scale = 2; scale <= 4; scale++) {
         GX2ColorBuffer &target = composeTargets[scale - 1][0][0];
@@ -1156,12 +1349,21 @@ static void shaderTiming(FILE *file) {
         GX2InitTextureRegs(tiledTexture);
         bool tiledFits = tiledTexture->surface.imageSize <= 1024 * 768 * 4 && !((uintptr_t)hiRes & (tiledTexture->surface.alignment - 1));
         tiledTexture->surface.image = hiRes;
-        struct { const char *name; WHBGfxShaderGroup *group; bool ready, tiled, alpha, merge = false, top = false; } shaders[] = {
+        struct { const char *name; WHBGfxShaderGroup *group; bool ready, tiled, alpha, merge = false, top = false,
+            affine = false; } shaders[] = {
             { "packed", &packedGroup, true, false, false }, { "packed alpha", &packedAlphaGroup, packedAlphaReady, false, true },
             { "tiled", &tiledGroup, ConsoleUI::tiledReady && tiledFits, true, false },
             { "tiled alpha", &tiledAlphaGroup, tiledAlphaReady && tiledFits, true, true },
             { "capture merge", &mergeGroup, mergeReady && tiledFits, true, false, true },
-            { "capture blend plane", &topGroup, topReady && tiledFits, false, false, true, true } };
+            { "capture blend plane", &topGroup, topReady && tiledFits, false, false, true, true },
+            // The screens that do those passes' work themselves, with an RGBA8 capture: Black 2's door transitions use
+            // the RGBA8 one for most of the zoom, the packed one for the rest, and the blended RGBA8 one in the crossfade
+            { "capture screen packed", &affineGroups[0][0][1], affineReady[0][0][1] && tiledFits, false, false, true,
+              false, true },
+            { "capture screen RGBA8", &affineGroups[1][0][1], affineReady[1][0][1] && tiledFits, true, false, true,
+              false, true },
+            { "capture screen RGBA8 blended", &affineGroups[1][1][1], affineReady[1][1][1] && tiledFits, true, true, true,
+              false, true } };
         for (auto &shader : shaders) {
             if (!shader.ready || !nativeTexture || !planeTexture || !packedTexture) {
                 fprintf(file, "Timing %dx %s: couldn't run\n", scale, shader.name);
@@ -1194,6 +1396,11 @@ static void shaderTiming(FILE *file) {
                 void *textures[] = { nativeTexture, shader.top ? planeTexture : shader.tiled ? (void*)tiledTexture :
                     packedTexture, shader.merge ? (void*)tiledTexture : shader.tiled ? nativeTexture : planeTexture,
                     planeTexture };
+                if (shader.affine) {
+                    // Screen, high-res frame, the capture, which is RGBA8 here, then the plane
+                    textures[1] = shader.tiled ? (void*)tiledTexture : packedTexture;
+                    textures[2] = tiledTexture;
+                }
                 for (uint32_t t = 0; t < group.pixelShader->samplerVarCount; t++) {
                     GX2SetPixelTexture((GX2Texture*)textures[t], group.pixelShader->samplerVars[t].location);
                     GX2SetPixelSampler(&samplers[0], group.pixelShader->samplerVars[t].location);
@@ -1210,6 +1417,74 @@ static void shaderTiming(FILE *file) {
             }
             fprintf(file, "Timing %dx %s: %.1f us a screen\n", scale, shader.name, best / float(draws));
         }
+        // Then the blended RGBA8 capture screen as in a door transition's crossfade, one change at a time from the above:
+        // a capture in memory of its own, a quad per scanline, and the capture read zoomed in by 256/180, as halfway
+        // through the zoom, then all of them; and the same without the quads
+        GX2Texture *captureTexture = new GX2Texture(*tiledTexture);
+        captureTexture->surface.image = captured;
+        void *showingTexture = ConsoleUI::createPackedTexture(showing, 256, 192);
+        static CaptureOut lines;
+        for (int config = 0; config < 5 && affineReady[1][1][1] && tiledFits && showingTexture; config++) {
+            static const char *configNames[] = { "own capture", "own capture, line quads", "own capture, line quads, zoomed",
+                "own capture, zoomed", "shared capture, line quads, zoomed" };
+            bool own = config < 4, quads = config == 1 || config == 2 || config == 4, zoom = config >= 2;
+            int pa = zoom ? 180 : 256;
+            for (int y = 0; y < 192; y++) {
+                CaptureLine &line = lines.lines[y];
+                line.pa = line.pd = pa;
+                line.pb = line.pc = 0;
+                line.x = (128 * 256 - 128 * pa);
+                line.y = (96 * 256 - 96 * pa) + pa * y;
+                line.used = true;
+            }
+            // These scanlines follow from each other, so they make one quad unless each is asked to have its own
+            int count = captureLines(scale, 0, lines, !quads);
+            float *tops = topColors[composeCurrent];
+            WHBGfxShaderGroup &group = affineGroups[1][1][1];
+            uint32_t best = ~0u;
+            for (int round = 0; round < 4; round++) {
+                gx2Mutex.lock();
+                GX2SetContextState(composeState);
+                GX2SetViewport(0, 0, target.surface.width, target.surface.height, 0, 1);
+                GX2SetScissor(0, 0, target.surface.width, target.surface.height);
+                GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_NEVER);
+                GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+                GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+                GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                    (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0);
+                GX2SetFetchShader(&group.fetchShader);
+                GX2SetVertexShader(group.vertexShader);
+                GX2SetPixelShader(group.pixelShader);
+                float offset[] = { 0, 1.0f / 8, 1, 0, 0, 0, 0, 0 };
+                setFade(&offset[2], 0);
+                setBlend(&offset[4], 0x0808);
+                GX2SetPixelUniformReg(0, 8, offset);
+                GX2SetAttribBuffer(0, sizeof(mergePositions[0]), 2 * sizeof(float), mergePositions[composeCurrent]);
+                GX2SetAttribBuffer(1, sizeof(mergeCoords[0]), 2 * sizeof(float), mergeCoords[composeCurrent]);
+                GX2SetAttribBuffer(2, sizeof(topColors[0]), 4 * sizeof(float), tops);
+                GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
+                void *textures[] = { showingTexture, tiledTexture, own ? (void*)captureTexture : (void*)tiledTexture,
+                    planeTexture };
+                for (uint32_t t = 0; t < group.pixelShader->samplerVarCount; t++) {
+                    GX2SetPixelTexture((GX2Texture*)textures[t], group.pixelShader->samplerVars[t].location);
+                    GX2SetPixelSampler(&samplers[0], group.pixelShader->samplerVars[t].location);
+                }
+                uint32_t vertices = count * 4;
+                GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, vertices, 0, 1);
+                GX2DrawDone();
+                OSTime start = OSGetSystemTime();
+                for (int d = 0; d < draws; d++)
+                    GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, vertices, 0, 1);
+                GX2DrawDone();
+                uint32_t us = (uint32_t)OSTicksToMicroseconds(OSGetSystemTime() - start);
+                gx2Mutex.unlock();
+                best = std::min(best, us);
+            }
+            fprintf(file, "Timing %dx capture screen RGBA8 blended, %s: %.1f us a screen\n", scale, configNames[config],
+                best / float(draws));
+        }
+        delete captureTexture;
+        ConsoleUI::destroyHiResTexture(showingTexture);
         ConsoleUI::destroyHiResTexture(nativeTexture);
         ConsoleUI::destroyHiResTexture(planeTexture);
         ConsoleUI::destroyHiResTexture(packedTexture);
@@ -1218,6 +1493,8 @@ static void shaderTiming(FILE *file) {
     MEMFreeToDefaultHeap(native);
     MEMFreeToDefaultHeap(plane);
     MEMFreeToDefaultHeap(hiRes);
+    MEMFreeToDefaultHeap(captured);
+    MEMFreeToDefaultHeap(showing);
 }
 
 static void shaderTest() {
@@ -1571,6 +1848,165 @@ static void shaderTest() {
         fprintf(file, "%s: %u of %u pixels wrong\n", name, wrong, size * size);
         if (wrong) failed++;
     }
+
+    // Then the screen shaders that do those passes' work themselves, against the passes: the same random screen, high-res
+    // frame, capture and blend plane drawn through the passes into textures and the screen shader they feed, then through
+    // the shader that replaces them, which should give the same words for every pixel, with some fades and blend factors
+    uint32_t *fusedPlane = (uint32_t*)MEMAllocFromDefaultHeapEx(size * size * 4, 0x1000);
+    uint32_t *reference = (uint32_t*)MEMAllocFromDefaultHeapEx(size * size * 4, 0x1000);
+    GX2ColorBuffer passTargets[3];
+    GX2Texture passTextures[3];
+    bool passesReady = fusedPlane && reference;
+    for (int t = 0; t < 3; t++)
+        passesReady = passesReady && initTarget(passTargets[t], passTextures[t], size, size);
+    auto makeTexture = [&](uint32_t *data, bool tiled) -> GX2Texture* {
+        // Packed frames are linear; the renderer's RGBA8 ones are tiled, here over the same memory
+        if (!tiled) return (GX2Texture*)ConsoleUI::createPackedTexture(data, size, size);
+        GX2Texture *texture = new GX2Texture;
+        memset(texture, 0, sizeof(GX2Texture));
+        texture->surface.width = size;
+        texture->surface.height = size;
+        texture->surface.depth = 1;
+        texture->surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        texture->surface.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+        texture->surface.tileMode = GX2_TILE_MODE_DEFAULT;
+        texture->surface.use = GX2_SURFACE_USE_TEXTURE;
+        texture->viewNumSlices = 1;
+        texture->compMap = 0x00010203;
+        GX2CalcSurfaceSizeAndAlignment(&texture->surface);
+        GX2InitTextureRegs(texture);
+        if (texture->surface.imageSize > uint32_t(size * size * 4) || ((uintptr_t)data & (texture->surface.alignment - 1))) {
+            delete texture;
+            return nullptr;
+        }
+        texture->surface.image = data;
+        // The CPU just wrote it, and the texture cache can still have the last case's pixels, like createPackedTexture
+        gx2Mutex.lock();
+        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, data, texture->surface.imageSize);
+        gx2Mutex.unlock();
+        return texture;
+    };
+    auto drawPass = [&](WHBGfxShaderGroup &group, void **textures, const float *colors, const float *uniforms, int count,
+            GX2ColorBuffer &dest) {
+        GX2SetContextState(composeState);
+        GX2SetViewport(0, 0, size, size, 0, 1);
+        GX2SetScissor(0, 0, size, size);
+        GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_NEVER);
+        GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+        GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+        GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
+            (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0);
+        GX2SetFetchShader(&group.fetchShader);
+        GX2SetVertexShader(group.vertexShader);
+        GX2SetPixelShader(group.pixelShader);
+        if (count) GX2SetPixelUniformReg(0, count, uniforms);
+        GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
+        GX2SetAttribBuffer(1, sizeof(composeCoords), 2 * sizeof(float), composeCoords);
+        GX2SetAttribBuffer(2, sizeof(composeColors), 4 * sizeof(float), colors);
+        GX2SetColorBuffer(&dest, GX2_RENDER_TARGET_0);
+        for (uint32_t t = 0; t < group.pixelShader->samplerVarCount; t++) {
+            GX2SetPixelTexture((GX2Texture*)textures[t], group.pixelShader->samplerVars[t].location);
+            GX2SetPixelSampler(&samplers[0], group.pixelShader->samplerVars[t].location);
+        }
+        GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+        GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
+            dest.surface.image, dest.surface.imageSize);
+    };
+    const uint16_t fusedFades[][2] = { { 0, 0x0808 }, { 0x4005, 0x0410 }, { 0x800D, 0x100C } };
+    for (int variant = 0; variant < 8 * 3; variant++) {
+        int kind = variant / 3;
+        bool liveTiled = kind >> 2, alpha = (kind >> 1) & 1, captureTiled = kind & 1;
+        uint16_t fade = fusedFades[variant % 3][0], blend = fusedFades[variant % 3][1];
+        char name[96];
+        snprintf(name, sizeof(name), "Capture screen, %s%s frame, %s capture, fade %04X blend %04X",
+            liveTiled ? "RGBA8" : "packed", alpha ? " blended" : "", captureTiled ? "RGBA8" : "packed", fade, blend);
+        bool groupsReady = affineReady[liveTiled][alpha][captureTiled] && mergeReady &&
+            (captureTiled == liveTiled || (captureTiled ? mergeT2PReady : mergeP2TReady)) &&
+            (liveTiled ? (alpha ? tiledAlphaReady : ConsoleUI::tiledReady) : (!alpha || packedAlphaReady)) &&
+            (!alpha || !captureTiled || topReady);
+        if (!passesReady || !groupsReady) {
+            fprintf(file, "%s: %s\n", name, passesReady ? "shaders failed to load" : "not enough memory");
+            failed++;
+            continue;
+        }
+        for (uint32_t i = 0; i < size * size; i++) {
+            native[i] = testHash(i + 0x5555 + variant);
+            hiRes[i] = testHash(i + 0x6666 + variant);
+            source[i] = testHash(i + 0x7777 + variant);
+            fusedPlane[i] = testHash(i + 0x8888 + variant) & 0x3FFFF; // The plane has nothing above bit 17
+        }
+        DCFlushRange(native, size * size * 4);
+        DCFlushRange(hiRes, size * size * 4);
+        DCFlushRange(source, size * size * 4);
+        DCFlushRange(fusedPlane, size * size * 4);
+        GX2Texture *nativeTexture = makeTexture(native, false), *planeTexture = makeTexture(fusedPlane, false);
+        GX2Texture *hiResTexture = makeTexture(hiRes, liveTiled), *captureTexture = makeTexture(source, captureTiled);
+        if (!nativeTexture || !planeTexture || !hiResTexture || !captureTexture) {
+            fprintf(file, "%s: couldn't make the textures\n", name);
+            failed++;
+        }
+        else {
+            float uniforms[] = { 0, 1.0f / 8, 1, 0, 0, 0, 0, 0 };
+            setFade(&uniforms[2], fade);
+            setBlend(&uniforms[4], blend);
+            int count = alpha ? 8 : 4;
+            bool top = alpha && captureTiled;
+            gx2Mutex.lock();
+            // The passes: merge, the blend plane where it runs, mark, then the screen shader reading them
+            WHBGfxShaderGroup &merge = (captureTiled == liveTiled) ? mergeGroup : captureTiled ? mergeT2PGroup : mergeP2TGroup;
+            void *mergeInputs[] = { nativeTexture, hiResTexture, captureTexture };
+            drawPass(merge, mergeInputs, mergeTestColors, nullptr, 0, passTargets[0]);
+            if (top) {
+                void *topInputs[] = { nativeTexture, planeTexture, captureTexture };
+                drawPass(topGroup, topInputs, mergeTestColors, nullptr, 0, passTargets[1]);
+            }
+            void *markInputs[] = { nativeTexture };
+            drawPass(markGroup, markInputs, composeColors, nullptr, 0, passTargets[2]);
+            void *blendInput = top ? (void*)&passTextures[1] : (void*)planeTexture;
+            void *screenInputs[] = { &passTextures[2], &passTextures[0], liveTiled ? (void*)&passTextures[2] : blendInput,
+                blendInput };
+            WHBGfxShaderGroup &screenGroup = liveTiled ? (alpha ? tiledAlphaGroup : tiledGroup) :
+                (alpha ? packedAlphaGroup : packedGroup);
+            drawPass(screenGroup, screenInputs, composeColors, uniforms, count, target);
+            GX2DrawDone();
+            gx2Mutex.unlock();
+            DCInvalidateRange(target.surface.image, target.surface.imageSize);
+            for (uint32_t y = 0; y < size; y++)
+                memcpy(&reference[y * size], &((uint32_t*)target.surface.image)[y * target.surface.pitch], size * 4);
+
+            // The shader replacing them, reading the capture where the vertex colors say, here the pixel's own place
+            memset(target.surface.image, 0, target.surface.imageSize);
+            DCFlushRange(target.surface.image, target.surface.imageSize);
+            gx2Mutex.lock();
+            void *fusedInputs[] = { nativeTexture, hiResTexture, captureTexture, planeTexture };
+            drawPass(affineGroups[liveTiled][alpha][captureTiled], fusedInputs, mergeTestColors, uniforms, count, target);
+            GX2DrawDone();
+            gx2Mutex.unlock();
+            DCInvalidateRange(target.surface.image, target.surface.imageSize);
+            uint32_t wrong = 0, shown = 0;
+            for (uint32_t y = 0; y < size; y++) {
+                for (uint32_t x = 0; x < size; x++) {
+                    uint32_t i = y * size + x;
+                    uint32_t got = ((uint32_t*)target.surface.image)[y * target.surface.pitch + x];
+                    shown += (native[i] & BIT(29)) != 0;
+                    if (got == reference[i]) continue;
+                    if (wrong++ < 10)
+                        fprintf(file, "%s: x %u y %u, screen %08X high-res %08X capture %08X plane %08X: got %08X, passes gave %08X\n",
+                            name, x, y, native[i], hiRes[i], source[i], fusedPlane[i], got, reference[i]);
+                }
+            }
+            fprintf(file, "%s: %u of %u pixels differ from the passes (%u with bit 29)\n", name, wrong, size * size, shown);
+            if (wrong) failed++;
+        }
+        ConsoleUI::destroyHiResTexture(nativeTexture);
+        ConsoleUI::destroyHiResTexture(planeTexture);
+        if (liveTiled) delete hiResTexture; else ConsoleUI::destroyHiResTexture(hiResTexture);
+        if (captureTiled) delete captureTexture; else ConsoleUI::destroyHiResTexture(captureTexture);
+    }
+    for (int t = 0; t < 3 && passesReady; t++)
+        free(passTargets[t].surface.image);
+    if (fusedPlane) MEMFreeToDefaultHeap(fusedPlane);
+    if (reference) MEMFreeToDefaultHeap(reference);
     fprintf(file, failed ? "FAILED\n" : "PASSED\n");
     shaderTiming(file);
     fclose(file);
@@ -2516,6 +2952,19 @@ int runUi(int, void *) {
     topReady = mergeReady && loaded[2];
     mergeT2PReady = mergeReady && loaded[3];
     mergeP2TReady = mergeReady && loaded[4];
+    const uint8_t *affineShaders[2][2][2] = {
+        { { screen_affine_packed_wiiu_gsh, screen_affine_packed_rgba8_wiiu_gsh },
+          { screen_affine_packed_alpha_wiiu_gsh, screen_affine_packed_alpha_rgba8_wiiu_gsh } },
+        { { screen_affine_tiled_packed_wiiu_gsh, screen_affine_tiled_wiiu_gsh },
+          { screen_affine_tiled_alpha_packed_wiiu_gsh, screen_affine_tiled_alpha_wiiu_gsh } } };
+    for (int i = 0; i < 8; i++) {
+        WHBGfxShaderGroup *group = &affineGroups[i >> 2][(i >> 1) & 1][i & 1];
+        if (!WHBGfxLoadGFDShaderGroup(group, 0, affineShaders[i >> 2][(i >> 1) & 1][i & 1])) continue;
+        WHBGfxInitShaderAttribute(group, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+        WHBGfxInitShaderAttribute(group, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+        WHBGfxInitShaderAttribute(group, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        affineReady[i >> 2][(i >> 1) & 1][i & 1] = WHBGfxInitFetchShader(group);
+    }
     WHBGfxLoadGFDShaderGroup(&captureGroup, 0, screen_capture_wiiu_gsh);
     WHBGfxInitShaderAttribute(&captureGroup, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
     WHBGfxInitShaderAttribute(&captureGroup, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
