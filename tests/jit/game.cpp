@@ -135,6 +135,41 @@ static uint8_t *codeBase, *ramMapped;
 static uint32_t ramMappedSize, coreSize;
 static uint64_t enters, calls, ppcOps[2];
 
+// Side table for the current code, updated on every emission so reused addresses don't mix unrelated blocks.
+extern const char *rigSites[][2];
+static bool profile9, counting9;
+static std::vector<uint16_t> site9;
+static uint64_t hits9[65536], startOps9, memory9, fallback9, interleave9, entries9;
+
+void rigSite(uint32_t *word, unsigned site) {
+    if (!profile9) return;
+    if (site >= 65536) fatal("too many PowerPC emission sites");
+    site9.at(((uint8_t*)word - codeBase) / 4) = site;
+}
+
+static void report9() {
+    FILE *out = fopen("arm9.tsv", "w");
+    if (!out) fatal("couldn't write arm9.tsv");
+    uint64_t total = 0;
+    std::map<std::string, uint64_t> groups;
+    for (unsigned i = 0; i < 65536; i++) {
+        if (!hits9[i]) continue;
+        total += hits9[i];
+        groups[rigSites[i][0]] += hits9[i];
+        fprintf(out, "%llu\t%s\t%s\n", (unsigned long long)hits9[i], rigSites[i][0], rigSites[i][1]);
+    }
+    if (ferror(out) || fclose(out)) fatal("couldn't finish arm9.tsv");
+    if (hits9[0] || (counting9 && total != ppcOps[0] - startOps9)) fatal("incomplete ARM9 instruction attribution");
+    fprintf(stderr, "ARM9: %llu generated instructions, %llu entries, C++ calls: %llu memory, %llu interpreter, %llu interleave\n",
+        (unsigned long long)total, (unsigned long long)entries9, (unsigned long long)memory9,
+        (unsigned long long)fallback9, (unsigned long long)interleave9);
+    std::vector<std::pair<uint64_t, std::string>> ranked;
+    for (auto &g: groups) ranked.emplace_back(g.second, g.first);
+    std::sort(ranked.rbegin(), ranked.rend());
+    for (auto &g: ranked) fprintf(stderr, "%12llu %5.1f%%  %s\n", (unsigned long long)g.first,
+        100.0 * g.first / total, g.second.c_str());
+}
+
 static uint32_t swap32(uint32_t v) { return __builtin_bswap32(v); }
 static uint32_t reg(uc_engine *uc, int r) { uint32_t v = 0; uc_reg_read(uc, r, &v); return v; }
 static void setReg(uc_engine *uc, int r, uint32_t value) { uc_reg_write(uc, r, &value); }
@@ -312,6 +347,11 @@ static void hookCall(uc_engine *uc, uint64_t address, uint32_t, void *user) {
     uint32_t r3 = reg(uc, UC_PPC_REG_3), r4 = reg(uc, UC_PPC_REG_4), r5 = reg(uc, UC_PPC_REG_5);
     uint32_t result = 0;
     bool keepR3 = true;
+    if (counting9 && !en.arm7) {
+        if (address < FAKE) fallback9++;
+        else if (address < FAKE + 48) memory9++;
+        else if (address == FAKE_INTERLEAVE) interleave9++;
+    }
     calls++;
     copyOut(en);
     if (address >= FAKE_HANDLERS && address < FAKE) {
@@ -433,6 +473,7 @@ void rigEnter(Jit &jit, const uint32_t *limit, void *code) {
     Engine &en = engines[jit.arm7];
     if (en.running) fatal("generated code entered again while running");
     mapRam();
+    if (counting9 && !en.arm7) entries9++;
     enters++;
     en.running = true;
     en.limit = limit;
@@ -514,7 +555,8 @@ static void countBlock(uc_engine*, uint64_t, uint32_t size, void *arm7) {
 }
 
 static bool exactCount; // Count every instruction as it runs, since a block's size isn't how much of it ran
-static void countInstruction(uc_engine*, uint64_t, uint32_t, void *arm7) {
+static void countInstruction(uc_engine*, uint64_t address, uint32_t, void *arm7) {
+    if (counting9 && !arm7) hits9[site9[(address - CODE) / 4]]++;
     ppcOps[uintptr_t(arm7)]++;
 }
 
@@ -550,7 +592,8 @@ static void startEngine(Engine &en, bool arm7) {
     uc_hook_add(uc, &hook, UC_HOOK_CODE, (void*)hookCall, &en, FAKE_HANDLERS, FAKE_SEND + 4);
 
     // Count the PowerPC instructions generated code runs, for comparing builds; a block left early still counts in full
-    uc_hook_add(uc, &blocks, exactCount ? UC_HOOK_CODE : UC_HOOK_BLOCK, exactCount ? (void*)countInstruction : (void*)countBlock,
+    bool exact = exactCount || (profile9 && !arm7);
+    uc_hook_add(uc, &blocks, exact ? UC_HOOK_CODE : UC_HOOK_BLOCK, exact ? (void*)countInstruction : (void*)countBlock,
         (void*)uintptr_t(arm7), CODE, CODE + CODE_SIZE - 1);
 }
 #endif
@@ -717,7 +760,7 @@ static void writeProfile() {
 int main(int argc, char **argv) {
     if (argc < 5) {
         printf("Usage: game <system files folder> <NDS or GBA ROM, or - for none> <interp|portable|native|clear|set> <frames> [fast] [dsi] [firmware] [press=N] "
-            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [slot2=N] [state=save:load] [statefile=path] [save=path] [bestates=path:N,...] [from=N] [countfrom=N] [headphones=N] [lid=close:open] [results=path] [ram=path] [melondump=path] [dump=address:size:path] [dump9=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [drags=frame:x1:y1:x2:y2:frames,...] [wifi] [realtime] [live] [window] [input] [exact] [highres|highres=3|highres=4] [scale=frame:factor] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
+            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [slot2=N] [state=save:load] [statefile=path] [save=path] [bestates=path:N,...] [from=N] [countfrom=N] [headphones=N] [lid=close:open] [results=path] [ram=path] [melondump=path] [dump=address:size:path] [dump9=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [drags=frame:x1:y1:x2:y2:frames,...] [wifi] [realtime] [live] [window] [input] [exact] [profile9] [highres|highres=3|highres=4] [scale=frame:factor] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
         return 2;
     }
     std::string files = argv[1], mode = argv[3];
@@ -765,6 +808,9 @@ int main(int argc, char **argv) {
         else if (arg == "audio") audio = true; // Mix the sound, and print a hash of it after the memory
         else if (arg == "vramstress") stress = true; // Only run the VRAM test, see vramStress
         else if (arg == "selftest") Jit::testing = true; // Compiled code checks every instruction, as the console self-test
+#ifndef JIT_GUEST
+        else if (arg == "profile9") profile9 = true;
+#endif
         else if (arg == "exact") exactCount = true; // Count the PowerPC instructions one by one, which is much slower
         else if (arg.rfind("press=", 0) == 0) press = atoi(arg.c_str() + 6);
         else if (arg.rfind("start=", 0) == 0) startKey = atoi(arg.c_str() + 6);
@@ -995,6 +1041,7 @@ int main(int argc, char **argv) {
     uint32_t areaSize;
     OSGetCodegenVirtAddrRange(&area, &areaSize);
     codeBase = (uint8_t*)area;
+    if (profile9) site9.resize(areaSize / 4);
     coreSize = (sizeof(Core) + 0xFFF) & ~0xFFF;
     if (sizeof(Interpreter) > VIRT_REGS) fatal("the interpreter is too big for its area");
     rigSetup = setup;
@@ -1159,6 +1206,12 @@ int main(int argc, char **argv) {
             stateSwap = false;
             if (!saved) fatal("couldn't write the state before frame %d", i);
         }
+#ifndef JIT_GUEST
+        if (profile9 && !counting9 && i >= countFrom) {
+            startOps9 = ppcOps[0];
+            counting9 = true;
+        }
+#endif
 #ifdef PGO_GEN
         // Leaves out what came before, such as loading a state and compiling the game's code again
         if (i == countFrom) __gcov_reset();
@@ -1264,6 +1317,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "%s: %d frames in %.1f s, %llu entries into generated code, %llu calls from it, %llu and %llu PowerPC "
         "instructions run for the ARM9 and ARM7\n", mode.c_str(), frames, seconds, (unsigned long long)enters,
         (unsigned long long)calls, (unsigned long long)ppcOps[0], (unsigned long long)ppcOps[1]);
+#ifndef JIT_GUEST
+    if (profile9 && mode != "interp" && mode != "portable") report9();
+#endif
 #ifdef JIT_GUEST
     // Generated code isn't counted here, so show that it ran by how much there is
     for (Jit *jit: { &core->jit, &core->jit7 })

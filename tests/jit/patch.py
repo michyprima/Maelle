@@ -266,6 +266,34 @@ elif mutation:
     old, new = MUTATIONS[mutation - 1]
     assert old in text, old
     text = text.replace(old, new)
+if game and 'profile9' in sys.argv[4:]:
+    # Remember which emitter call wrote each word, including all words of loadConst and call.
+    # Label the shared stubs individually, since they all come from emitStubs.
+    import json
+    sites = [('unknown', '')]
+    lines = text.splitlines(True)
+    group = 'unknown'
+    for i, line in enumerate(lines):
+        method = re.match(r'^\S.*?[* ]Jit::(\w+)\(', line)
+        stub = re.match(r' +(code\w+).* = e.here\(\);', line)
+        if method: group = method[1]
+        if stub: group = stub[1]
+        if group == 'emitInstr' and line.strip() == 'if (!native) {': group = 'fallback'
+        if group == 'fallback' and line.rstrip() == '    }': group = 'emitInstr'
+        call = r'\be\.(?!here|patch)\w+\('
+        if re.search(call, line.split('//')[0]):
+            lines[i] = re.sub(call, lambda m: 'e.at(%d).' % len(sites) + m[0][2:], line)
+            sites.append((group, line.strip()))
+    text = ''.join(lines).replace('class PpcEmitter {', 'extern void rigSite(uint32_t *, unsigned);\nclass PpcEmitter {')
+    text = text.replace('void emit(uint32_t value) { *ptr++ = value; }',
+        'unsigned site = 0;\n    PpcEmitter &at(unsigned id) { site = id; return *this; }\n'
+        '    void emit(uint32_t value) { rigSite(ptr, site); *ptr++ = value; }')
+    text += '\nconst char *rigSites[][2] = {\n' + ''.join('    {%s, %s},\n' % (json.dumps(g), json.dumps(l))
+        for g, l in sites) + '};\n'
+
+elif game:
+    text += '\nconst char *rigSites[][2] = {{"unknown", ""}};\n'
+
 if not plant:
     text += open(os.path.dirname(os.path.abspath(__file__)) + '/rig.inc').read()
 open(path, 'w').write(text)
