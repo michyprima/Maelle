@@ -66,7 +66,8 @@ static uint32_t *newFramebuffer(size_t count) {
 // High-res 3D frames that have more than one holder, with how many extra each has, since frames without new 3D reuse
 // the last high-res frame instead of copying it again
 static std::mutex sharedMutex;
-static std::pair<uint32_t*, int> shared[8];
+// Include the additional high-res frame and source held across alternating VRAM captures.
+static std::pair<uint32_t*, int> shared[12];
 
 #ifdef CAPTURE_DUMP
 int Gpu::sharedUsed() {
@@ -320,29 +321,69 @@ void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
     // engine A's output also keeps this frame, whose engine A lines say which pixels showed 3D, unless engine A's lines
     // went to both screens, or its 3D pixels kept their marks through BLDCNT's brightness, which the capture has
     CaptureFrame &frame = captures[capture.current];
+    int tagged = engineA->getVramLines();
     if (frame.any) {
-        freeFramebuffer(capture.hiRes);
-        freeFramebuffer(capture.source);
-        capture.hiRes = capture.source = nullptr;
-        if (buffers.hiRes3D && (frame.from3D || (!mixed && !engineA->brightens3D()))) {
-            capture.source = frame.from3D ? nullptr : shareFramebuffer(buffers.framebuffer);
-            if (frame.from3D || capture.source)
-                capture.hiRes = shareFramebuffer(buffers.hiRes3D);
-            if (!capture.hiRes) {
-                freeFramebuffer(capture.source);
-                capture.source = nullptr;
-            }
+        bool whole = frame.rows[0] != nullptr;
+        for (int y = 1; whole && y < 192; y++)
+            whole = frame.rows[y] == frame.rows[0] + y * 512;
+
+        // Solatorobo alternates two banks, displaying each just before overwriting it (#65).
+        // Keep the new 3D frame for later, and give the frontend the one actually on display.
+        const uint8_t *vram = engineA->getVramDisplay();
+        bool alternating = vram && whole && vram == frame.rows[0] && !frame.from3D && !mixed &&
+            buffers.hiRes3D && drawBlend && !engineA->brightens3D() && (powCnt1 & BIT(0));
+        VramCapture next;
+        if (alternating && capture.vram && capture.vram != vram) {
+            next = { capture.vram, capture.hiRes, capture.source, capture.sourceHalf, capture.shift,
+                capture.tiled, capture.onGpu };
         }
-        // A capture of the 3D engine's output reads the frame as it is; one of engine A's output reads it moved by the
-        // 3D layer's scroll, like the screen does
-        capture.tiled = buffers.tiled;
-        capture.shift = frame.from3D ? 0 : buffers.shift3D;
+        else {
+            freeFramebuffer(capture.hiRes);
+            freeFramebuffer(capture.source);
+        }
+        capture.hiRes = capture.source = nullptr;
+        capture.vram = nullptr;
         capture.sourceHalf = swapped ? 0 : 1;
-        capture.whole = true;
-        for (int y = 0; y < 192; y++)
-            capture.whole &= frame.rows[0] && frame.rows[y] == frame.rows[0] + y * 512;
+        if (alternating) {
+            capture.source = drawBlend;
+            drawBlend = nullptr;
+            capture.sourceHalf = drawSwap ? 0 : 1;
+            capture.vram = vram;
+        }
+        else if (!frame.from3D && buffers.hiRes3D && !mixed && !engineA->brightens3D())
+            capture.source = shareFramebuffer(buffers.framebuffer);
+        if (buffers.hiRes3D && (frame.from3D || capture.source))
+            capture.hiRes = shareFramebuffer(buffers.hiRes3D);
+        if (!capture.hiRes) {
+            freeFramebuffer(capture.source);
+            capture.source = nullptr;
+            capture.vram = nullptr;
+        }
+        capture.tiled = buffers.tiled;
+        capture.onGpu = buffers.hiResOnGpu;
+        capture.shift = frame.from3D ? 0 : buffers.shift3D;
+        capture.whole = whole;
+
+        if (alternating && older.base == vram) {
+            tagged = 0;
+            freeFramebuffer(buffers.hiRes3D);
+            buffers.hiRes3D = older.hiRes;
+            buffers.tiled = older.tiled;
+            buffers.hiResOnGpu = older.onGpu;
+            buffers.shift3D = older.shift;
+        }
+        else freeFramebuffer(older.hiRes);
+        freeFramebuffer(older.source);
+        older = next;
         capture.current ^= 1;
         clearCapture(captures[capture.current]);
+    }
+    // A mode change or incomplete capture can invalidate the VRAM tags after the first
+    // lines were drawn. Leave any later, ordinary 3D lines alone.
+    for (int y = 0; y < tagged; y++) {
+        bool top = lineSwaps[y >> 5] & BIT(y & 31);
+        uint32_t *row = buffers.framebuffer + ((top ? 0 : 192) + y) * 256;
+        for (int x = 0; x < 256; x++) row[x] &= ~BIT(26);
     }
     capture.mark = core->gpu3DRenderer.getScale() > 1 && capture.hiRes;
 }
@@ -354,6 +395,10 @@ void Gpu::dropCapture() {
     freeFramebuffer(capture.hiRes);
     freeFramebuffer(capture.source);
     capture.hiRes = capture.source = nullptr;
+    capture.vram = nullptr;
+    freeFramebuffer(older.hiRes);
+    freeFramebuffer(older.source);
+    older = {};
     capture.mark = false;
     capture.whole = false;
     clearCapture(captures[0]);

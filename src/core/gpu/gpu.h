@@ -157,6 +157,12 @@ public:
     void invalidate3D() { dirty3D |= BIT(0); }
     bool marksCapture() { return capture.mark; }
 
+    const uint32_t *vramSource(const uint8_t *base, int line) {
+        // Engine A can be displaying the bank it last wrote two captures ago.
+        if (!base || base != older.base) return nullptr;
+        return older.source + (older.sourceHalf * 192 + line) * 256;
+    }
+
     bool affineCapture(const uint8_t *base, const uint32_t **source) {
         // For engine A: get whether a direct color bitmap starting at base in VRAM is the last capture, every scanline
         // where it went, and give the half of its source frame with engine A's lines, or null if every pixel was 3D
@@ -309,8 +315,17 @@ private:
         uint32_t *source = nullptr; // For a capture of engine A's output, the frame with that output, or null for 3D
         int sourceHalf = 0; // Which half of that frame has engine A's lines
         bool whole = false; // Whether its 192 scanlines went one after another, so it's a 256x192 direct color bitmap
+        const uint8_t *vram = nullptr; // Bank displayed while capturing engine A's layers into it
+        bool onGpu = false;
         uint8_t padding[64] = {};
     } capture; // Written by the emulator at the end of each frame
+    // With alternating banks, engine A reads its capture from two frames ago and B reads the last one.
+    struct VramCapture {
+        const uint8_t *base = nullptr;
+        uint32_t *hiRes = nullptr, *source = nullptr;
+        int sourceHalf = 0, shift = 0;
+        bool tiled = false, onGpu = false;
+    } older;
     struct {
         std::atomic<bool> shown{false}; // Whether engine B showed the last capture this frame
         uint8_t padding[64] = {};

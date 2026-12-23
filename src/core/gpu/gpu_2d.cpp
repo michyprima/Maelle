@@ -305,6 +305,7 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
         bright = (mode == 2 ? 0x4000 : 0x8000) | bldY;
 
     if (line == 0) {
+        vramLines = 0;
         frameShiftSet = false;
         frameFade = fade;
         frameBlend = blend;
@@ -334,6 +335,7 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
 
     EP_START_EMU(out);
 
+    if (((dispCnt >> 16) & 3) != 2) vramDisplay = nullptr;
     // Copy the final image to the framebuffer
     switch ((dispCnt >> 16) & 0x3) { // Display mode
     case 0: // Display off
@@ -371,7 +373,44 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
         if (!((uintptr_t)dst & 31))
             for (int i = 0; i < 256; i += 8)
                 claimBlock(&dst[i]);
-        if (const uint8_t *src = core->memory.getReadPtr(0, addr)) {
+        const uint8_t *src = core->memory.getReadPtr(0, addr);
+        // VRAM display shows an older image while capturing the layers drawn now. The display
+        // doesn't use the blend plane, so keep the capture's actual 3D marks there for both screens.
+        if (!line) vramDisplay = src;
+        if (vramDisplay && (!markPlane || !blendPlane || src != vramDisplay + line * 512 ||
+                (capCnt & (BIT(24) | BIT(29) | BIT(30))) || !(capCnt & BIT(31))))
+            vramDisplay = nullptr;
+        const uint32_t *shown = core->gpu.vramSource(vramDisplay, line);
+        if (vramDisplay) {
+            uint32_t *source = blendPlane + line * 256;
+            // Allocate the new row in cache while fetching the previous capture's marks.
+            for (int i = 0; i < 256; i += 8) {
+                if (shown) __builtin_prefetch(shown + i);
+                if (!((uintptr_t)source & 31)) claimBlock(source + i);
+            }
+            if (nativeLine3D) memset(source, 0, 256 * sizeof(uint32_t));
+            else memcpy(source, layers[0], 256 * sizeof(uint32_t));
+        }
+        if (shown) {
+            // Validate against the unfaded RGB5 value in VRAM, then apply master brightness
+            // in the same pass. Only the 32 even levels can occur after RGB5 expansion.
+            uint8_t levels[32];
+            if (fade)
+                for (int i = 0; i < 32; i++) levels[i] = Gpu::fadeLevel(i * 2, fade);
+            for (int i = 0; i < 256; i++) {
+                uint16_t color = readLsb<uint16_t>(&src[i * 2]);
+                uint32_t pixel = rgb5ToRgb6(color);
+                uint32_t mark = (shown[i] & 0x3EFBE) == pixel ? (shown[i] & BIT(26)) : 0;
+                if (fade) pixel = (levels[(color >> 10) & 31] << 12) | (levels[(color >> 5) & 31] << 6) |
+                    levels[color & 31];
+                dst[i] = pixel | mark;
+            }
+            vramLines = line + 1;
+            lineBlends = false;
+            EP_ADD_EMU(EP_2D_OUT, out);
+            return;
+        }
+        else if (src) {
             for (int i = 0; i < 256; i++)
                 dst[i] = rgb5ToRgb6(readLsb<uint16_t>(&src[i * 2]));
         }

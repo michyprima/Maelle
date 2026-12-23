@@ -117,6 +117,8 @@ public:
     bool hasBlendLine(int line) { return blendLines[line]; }
     void setBlendPlane(uint32_t *plane) { blendPlane = plane; }
     uint32_t *getBlendPlane() { return blendPlane; }
+    int getVramLines() { return vramLines; }
+    const uint8_t *getVramDisplay() { return vramDisplay; }
     bool hasCaptureLines() { return frameCaptures; }
     const CaptureLine *getCaptureLines() { return captureLines; }
     void setFramebuffer(uint32_t *buffer) { framebuffer = buffer ? buffer : ownFramebuffer; }
@@ -213,6 +215,8 @@ private:
 
     // With high-res 3D, engine A's pixels that show the last display capture's 3D through an affine background are marked
     // with bit 29, and each line with them keeps where the background read the capture, see CaptureOut
+    int vramLines = 0; // Initial lines tagged with the older capture's 3D marks
+    const uint8_t *vramDisplay = nullptr; // A whole VRAM display whose capture source is in blendPlane
     bool frameCaptures = false; // Whether any line of the frame has them
     CaptureLine captureLines[192];
 
