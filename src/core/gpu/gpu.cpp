@@ -535,7 +535,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                 };
                 for (int x = 0; x < 256; x++) {
                     uint32_t value = buffers.framebuffer[y * 256 + x];
-                    if (affineLine && (value & BIT(29)) && !(value & BIT(28))) {
+                    if (affineLine && (value & BIT(29)) && !(value & (BIT(24) | BIT(28)))) {
                         uint32_t *dst = &out[(y * width + x) * scale];
                         for (int dy = 0; dy < scale; dy++) {
                             for (int dx = 0; dx < scale; dx++) {
@@ -556,7 +556,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                     bool under = (value & BIT(24)) && buffers.blend;
                     uint32_t top = (blend || under) ? buffers.blend[y * 256 + x] : 0;
                     // Its 2D pixel may show a capture's 3D, read as above
-                    bool blendCapture = blend && affineLine && (value & BIT(29));
+                    bool blendCapture = (blend || under) && affineLine && (value & BIT(29));
                     const uint32_t *pixels = capture ? cap.hiRes : (value & BIT(26)) || blend || under ? buffers.hiRes3D : nullptr;
                     uint16_t fade = capture ? cap.fade : buffers.fade3D;
                     if (src < 0 || src >= 256) pixels = nullptr;
@@ -572,7 +572,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                                 if (captured & 0xFC0000) over = captured & 0x3FFFF;
                             }
                             if (blend && (sample & 0xFC0000)) sample = blendColor(over, sample, buffers.blend3D) | 0xFC0000;
-                            if (under && pixels) sample = blend3DColor(sample, top) | 0xFC0000;
+                            if (under && pixels) sample = blend3DColor(sample, over) | 0xFC0000;
                             dst[i] = rgb6ToRgb8(!(sample & 0xFC0000) ? value : fade ? fadeColor(sample, fade) : sample);
                         }
                     }

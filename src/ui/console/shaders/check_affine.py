@@ -2,10 +2,11 @@
 # Checks each screen_affine shader against the passes it replaces, both simulated as Latte runs them: the merge, blend
 # plane and mark passes each writing an RGBA8 texture, rounded to bytes, then the screen shader reading them, against
 # the screen_affine shader reading the same random screen, high-res 3D, capture and blend plane, with some fades and
-# blend factors; every word should be the same. Needs numpy. Usage: ./check_affine.py [seed]
+# blend factors; every word should be the same. The _under ones, which have no passes to compare with, are checked
+# against the CPU's integer colors instead, as Gpu::getFrame works them out. Needs numpy. Usage: ./check_affine.py [seed]
 import os, re, struct, sys, numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gen_affine import alu, D
+from gen_affine import alu, check, slots, D
 f = np.float32
 N = 1 << 20
 rng = np.random.default_rng(int(sys.argv[1]) if __name__ == '__main__' and len(sys.argv) > 1 else 5)
@@ -98,4 +99,58 @@ if __name__ == '__main__':
                     if bad:
                         i = np.nonzero(got != want)[0][:3]
                         print('   ', [(hex(n[j]), hex(h[j]), hex(c[j]), hex(b[j]), hex(got[j]), hex(want[j])) for j in i])
+
+    def levels(v, tiled):
+        # A high-res pixel's red, green, blue and alpha levels, in the renderer's RGBA8 or packed
+        return [((v >> s) & 63).astype(np.int64) for s in ((26, 18, 10, 2) if tiled else (0, 6, 12, 18))]
+    def fadeLevel(l, fade):
+        k = fade & 31
+        return l + (63 - l) * k // 16 if fade & 0x4000 else l - l * k // 16 if fade & 0x8000 else l
+    for live in ('packed', 'tiled'):
+        for capture in ('packed', 'tiled'):
+            same = live == capture
+            name = 'screen_affine_%s_alpha_under%s_wiiu' % (live, '' if same else '_rgba8' if capture == 'tiled' else '_packed')
+            fused = program(name)
+            for cl in fused: check(cl)
+            bad = 0; counts = [0] * 5
+            for fade in (0, 0x4001, 0x4008, 0x4010, 0x8003, 0x8008, 0x8010):
+                for eva, evb in ((16, 0), (0, 16), (8, 8), (3, 13), (16, 16), (12, 9), (5, 11)):
+                    n, h, c, junk = rnd(), rnd(), rnd(), rnd()
+                    b = rnd() & np.uint32(0x3FFFF)
+                    # At most one of bits 24, 26 and 28, bit 29 at random, and other high bits junk
+                    n &= np.uint32(0xEAFFFFFF)
+                    n |= np.choose(rng.integers(0, 4, N), np.array([0, 1 << 24, 1 << 26, 1 << 28], np.uint32))
+                    # A fifth of the high-res pixels have no alpha, and a tenth all of it
+                    def alphas(v, tiled):
+                        mask = np.uint32(63 << (2 if tiled else 18)); r = rng.random(N)
+                        return np.where(r < .2, v & ~mask, np.where(r < .3, v | mask, v)).astype(np.uint32)
+                    h = alphas(h, live == 'tiled'); c = alphas(c, capture == 'tiled')
+                    st = {}; consts(st, 0, 1.0 / 8, fade, eva | (evb << 8))
+                    tex(st, 'R2', n); tex(st, 'R3', h); tex(st, 'R4', c)
+                    tex(st, 'R15' if live == 'packed' else 'R17', b)
+                    for ch in 'xyzw': st['R1.' + ch] = rng.random(N).astype(f)
+                    for cl in fused: run(cl, st)
+                    got = word(st, 'R10')
+                    bit = lambda k: ((n >> k) & 1) == 1
+                    H, C = levels(h, live == 'tiled'), levels(c, capture == 'tiled')
+                    has, cap = H[3] > 0, C[3] > 0
+                    under, over, alone = bit(24), bit(28) & has, bit(29) & ~bit(24) & ~bit(28)
+                    e = np.where(has, H[3] + 1, 0)
+                    want = np.full(N, 255, np.uint32)
+                    for i in range(3):
+                        p = np.where(bit(29) & cap, C[i], (b >> (6 * i)) & 63)
+                        x = np.where(alone, C[i], np.where(under, (H[i] * e + p * (64 - e)) // 64,
+                            np.where(over, np.minimum((p * eva + H[i] * evb) // 16, 63), H[i])))
+                        shown = np.where(alone, cap, under | over | (bit(26) & has))
+                        level = np.where(shown, fadeLevel(x, fade), (n >> (6 * i)) & 63) * 255 // 63
+                        want |= level.astype(np.uint32) << np.uint32(24 - 8 * i)
+                    bad += int((got != want).sum())
+                    for i, k in enumerate((alone, under & bit(29) & cap & has, under & ~has, over & bit(29) & cap, bit(26) & has)):
+                        counts[i] += int(k.sum())
+                    if (got != want).any() and bad < 10:
+                        for j in np.nonzero(got != want)[0][:3]:
+                            print('   ', hex(n[j]), hex(h[j]), hex(c[j]), hex(b[j]), 'got', hex(got[j]), 'want', hex(want[j]))
+            total += bad
+            print('%-46s %d groups, clauses of %s slots: %d of %d wrong; capture alone %d, 3D over it %d, no 3D over it %d, '
+                  'it over 3D %d, 3D %d' % (name, sum(map(len, fused)), [slots(cl) for cl in fused], bad, 49 * N, *counts))
     print('PASS' if total == 0 else 'FAIL')

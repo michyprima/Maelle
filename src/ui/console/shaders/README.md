@@ -69,6 +69,10 @@ is drawn with a `screen_affine` shader, one for each format of the high-res 3D f
 word per pixel, either the blend plane or the native fallback. The other variants prepare the inputs in one ALU clause
 and reuse the screen shader's arithmetic.
 
+Frames that also blend translucent 3D over the capture, like Black 2's medals over the room behind them, use the
+`_alpha_under` ones, which put the capture's high-res color below the 3D. No passes do that, so `check_affine.py` and the
+console shader test check them against the CPU's colors, and if one fails to load the capture is shown at the DS's resolution.
+
 `gen_affine.py` generates these shaders. `check_affine.py` and the console shader test compare them with the separate
 merge, blend plane and mark passes followed by the screen shader. Those passes remain available if a shader fails to load.
 

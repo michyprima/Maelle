@@ -606,7 +606,8 @@ void Gpu2D::drawLayers(int line) {
 template <bool keep3D, bool under3D> void Gpu2D::blendLayers(uint32_t *blendRow, uint32_t *overRow) {
     // Blend engine A's or B's layers into the line's final 18-bit colors, see drawLayers; with keep3D, 3D pixels keep
     // their alpha and mark through brightness, through a mask that 2D pixels have none of the bits of here, and with
-    // under3D, those blended over 2D by their alpha are marked with bit 24, with their 2D pixel in overRow
+    // under3D, those blended over 2D by their alpha are marked with bit 24, with their 2D pixel in overRow, and keep its
+    // bit 29 if it shows a capture's 3D
     const uint32_t keepMask = keep3D ? (0xFC0000 | BIT(26)) : 0;
     for (int mode = (bldCnt >> 6) & 0x3, i = 0; i < 256; i++) {
         // Check if blending can/should be performed
@@ -627,7 +628,7 @@ template <bool keep3D, bool under3D> void Gpu2D::blendLayers(uint32_t *blendRow,
                         for (int j = 0; j < 256; j += 8)
                             claimBlock(&overRow[j]);
                     overRow[i] = blend & 0x3FFFF;
-                    layers[0][i] = BIT(24) | (b << 12) | (g << 6) | r;
+                    layers[0][i] = BIT(24) | (layers[1][i] & BIT(29)) | (b << 12) | (g << 6) | r;
                     lineBlends = frameUnders = true;
                     continue;
                 }

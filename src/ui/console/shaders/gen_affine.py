@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Generate the affine capture shaders. The tiled crossfade blends both high-res inputs directly.
 # Other variants prepare the input for an existing screen shader. Run check_affine.py to compare
-# with the separate passes, then assemble each changed .psh.
+# with the separate passes, then assemble each changed .psh. The _under ones, for frames that also blended 3D over 2D,
+# have no passes to compare with, so it checks them against the CPU's colors.
 # Usage: ./gen_affine.py
 import os, re, sys
 D = os.path.dirname(os.path.abspath(__file__)) + '/'
@@ -129,22 +130,28 @@ def schedule(lines):
         out.append(ng)
     return out
 
-def trimmed(live, alpha, capture, blend):
+def trimmed(live, alpha, capture, blend, under=False):
     # The passes' work, each value worked out once: the screen pixel's bits 29, 28 and 26, then the capture put into the
-    # live 3D, its color into the blend plane, and the mark, writing only what the screen shader reads
+    # live 3D, its color into the blend plane, and the mark, writing only what the screen shader reads; with under, pixels
+    # with bit 24 blend it too, and packed captures go into the blend plane as well, which the passes never did
     same = (live == 'tiled') == (capture == 'tiled')
-    top = alpha and capture == 'tiled'
+    top = alpha and (capture == 'tiled' or under)
     L = []; a = L.append
     a('x: MULADD R5.x, R2.x, 255.0f, 0.5f')
     a('x: FLOOR R5.x, R5.x')
     a('x: MUL R6.x, R5.x, 0.015625f'); a('y: MUL R6.y, R5.x, 0.03125f'); a('z: MUL R6.z, R5.x, 0.125f')
     a('x: FRACT R6.x, R6.x'); a('y: FRACT R6.y, R6.y'); a('z: FRACT R6.z, R6.z')
     a('x: SETGE R8.x, R6.x, 0.5f'); a('y: SETGT R8.y, 0.5f, R6.y'); a('z: SETGT R8.z, 0.5f, R6.z')
+    if under:
+        a('w: MUL R6.w, R5.x, 0.5f'); a('w: FRACT R6.w, R6.w')
+        a('w: SETGT R8.w, 0.5f, R6.w')
+        a('y: MUL R8.y, R8.y, R8.w')                  # neither bit 28 nor 24
     a('x: MUL R9.x, R8.x, R8.y')                      # shows the capture: bit 29 without 28
     a('z: MUL R9.z, R9.x, R8.z')                      # marked: and without 26
     if top:
         a('y: MULADD R9.y, -R8.x, R8.y, R8.x')        # blends it: bits 29 and 28
-        a('x: SETGT R14.x, R4.w, 0.013725491f')       # the capture's pixel has alpha: its channel is at least 4
+        # The capture's pixel has alpha: its channel is at least 4, as is a packed one's top byte, with blue below
+        a('x: SETGT R14.x, R4.%s, 0.013725491f' % ('w' if capture == 'tiled' else 'y'))
         a('w: MUL R9.w, R9.y, R14.x')
     a('x: MULADD R2.x, R9.z, 0.015686275f, R2.x')     # the mark: 4 more on the top byte
     if live == 'tiled':
@@ -191,10 +198,19 @@ def trimmed(live, alpha, capture, blend):
         for c, v in zip('xyzw', ('R12.z', 'R13.x', 'R12.w', 'R11.y')):
             a('%s: MUL R14.%s, %s, 0.015686275f' % (c, c, v))
             a('%s: CNDGT R3.%s, R9.x, R14.%s, R3.%s' % (c, c, c, c))
+    if top and capture == 'packed':
+        # The capture's color is packed like the plane's, once its alpha is taken off the top 2 bits of blue
+        if same:
+            a('y: MULADD R10.y, R4.y, 255.0f, 0.5f'); a('y: FLOOR R10.y, R10.y')
+            a('y: MUL R11.y, R10.y, 0.25f'); a('y: FLOOR R11.y, R11.y')
+            a('x: MULADD R12.x, R11.y, -4.0f, R10.y')
+        a('y: MUL R16.y, R12.x, 0.003921569f')
+        for c, v in zip('yzw', ('R16.y', 'R4.z', 'R4.w')):
+            a('%s: CNDGT %s.%s, R9.w, %s, %s.%s' % (c, blend, c, v, blend, c))
     for c in 'xyzw': a('%s: MOV R1.%s, 1.0f' % (c, c))
     return schedule(L)
 
-def tiled_crossfade():
+def tiled_crossfade(under=False):
     # R2 holds the native screen, R3 live 3D, R4 the capture and R17 the blend plane.
     # Both high-res inputs are RGBA8. Keep their 6-bit levels in registers throughout.
     lines = []
@@ -219,6 +235,18 @@ def tiled_crossfade():
     a('w: MUL R8.w, R6.y, R7.z')
     a('x: MUL R9.x, R6.y, C1.x')
     a('y: MULADD R9.y, R6.y, C1.y, 1.0f')
+    if under:
+        # Bit 24: live 3D blended over the plane, or over the capture, by its alpha: with e its 6-bit alpha plus 1, or 0
+        # where it has none, the weights are (64 - e) / 64 and e / 64. It always shows a blend, never the capture alone.
+        a('w: MUL R6.w, R5.x, 0.5f'); a('w: FRACT R6.w, R6.w'); a('w: SETGE R6.w, R6.w, 0.5f')
+        a('x: ADD R7.x, R7.x, -R6.w')
+        a('w: MULADD R14.w, R3.w, 63.75f, 0.001f'); a('w: FLOOR R14.w, R14.w')
+        a('w: ADD R14.w, R14.w, R7.z')
+        a('w: MULADD R15.w, R14.w, 0.015625f, -1.0f')  # e / 64 - 1
+        a('x: MULADD R9.x, R6.w, -R15.w, R9.x')
+        a('y: MULADD R9.y, R6.w, R15.w, R9.y')
+        a('w: MAX R8.w, R8.w, R6.w')
+    if under: a('z: MAX R8.z, R8.z, R6.w')
     # Unpack only one RGB666 word. A blend with live alpha needs the plane,
     # everything else can use the native word for the transparent fallback.
     for ch in 'yzw':
@@ -252,17 +280,23 @@ def tiled_crossfade():
     a('w: MOV R10.w, 1.0f')
     return schedule(lines)
 
-def generate(live, alpha, capture):
-    base = 'screen_%s%s_wiiu' % (live, '_alpha' if alpha else '')
+def generate(live, alpha, capture, under=False):
+    suffix = '_alpha_under' if under else '_alpha' if alpha else ''
+    base = 'screen_%s%s_wiiu' % (live, suffix)
     blend = ('R15' if live == 'packed' else 'R17') if alpha else None
     same = (live == 'tiled') == (capture == 'tiled')
-    top = alpha and capture == 'tiled'
+    top = alpha and (capture == 'tiled' or under)
     src = open(D + base + '.psh').read()
-    direct = top and same
+    direct = top and same and capture == 'tiled'
     if direct:
-        pre, bodies = tiled_crossfade(), []
+        # ALU clauses of at most 128 slots
+        clauses = [[]]
+        for g in tiled_crossfade(under):
+            if slots(clauses[-1] + [g]) > 128: clauses.append([])
+            clauses[-1].append(g)
+        pre, bodies = clauses[0], clauses[1:]
     else:
-        pre = trimmed(live, alpha, capture, blend)
+        pre = trimmed(live, alpha, capture, blend, under)
         # Reuse the screen shader's ALU clauses after the texture coordinate calculation.
         count = len(re.findall(r'\n\d\d ALU: ADDR\(\d+\) CNT\(\d+\)\n', src))
         bodies = [alu(base, i) for i in range(2, count + 1)]
@@ -286,20 +320,22 @@ def generate(live, alpha, capture):
     tex = -(-(34 + p + b) // 16) * 16
     samples = ['    1  SAMPLE R2, R0.xy00, t0, s0', '    2  SAMPLE R3, R7.xy00, t1, s1', '    3  SAMPLE R4, R1.xy00, t2, s2']
     if alpha: samples.append('    4  SAMPLE %s, R0.xy00, t3, s3' % blend)
-    name = 'screen_affine_%s%s%s_wiiu' % (live, '_alpha' if alpha else '',
+    name = 'screen_affine_%s%s%s_wiiu' % (live, suffix,
                                          '' if same else ('_rgba8' if capture == 'tiled' else '_packed'))
     if direct:
         desc = ['', '; Generated by gen_affine.py. For two tiled RGBA8 frames, blend the capture directly with live 3D',
-                '; in 6-bit channels. Decode either the native fallback or the blend plane once per pixel.']
+                '; in 6-bit channels. Decode either the native fallback or the blend plane once per pixel.'] + ([
+                '; Pixels with bit 24 blend the live 3D over the capture or the blend plane by its alpha.'] if under else [])
     else:
         desc = ['', '; Generated by gen_affine.py: a screen whose engine A shows a capture through an affine background, drawn',
                 '; as quads covering runs of scanlines, where R1.xy is where the background reads the capture\'s high-res frame',
                 '; for this pixel, sampled into R4 (%s). The first ALU clause does what the passes it replaces' % (
                     'RGBA8' if capture == 'tiled' else 'packed'),
-                '; would have left in their textures for this pixel: where the screen has bit 29 and not 28, the capture goes',
+                '; would have left in their textures for this pixel: where the screen has bit 29 and not 28%s, the capture goes' % (
+                    ' or 24' if under else ''),
                 '; into the live high-res 3D in R3%s,%s and those pixels get bit 26 in R2%s; then R1 is set to the 1' % (
                     ', converted to its format' if not same else '',
-                    ' where it has both and the capture\'s pixel has alpha, its color goes into the blend plane in %s,' % blend
+                    ' where it has %s and the capture\'s pixel has alpha, its color goes into the blend plane in %s,' % ('bit 29 and either of them' if under else 'both', blend)
                     if top else '', ', and in R15, the source, which for live 3D is the screen' if live == 'tiled' else ''),
                 '; it is for other screens. The rest is %s\'s, unchanged; see its comments.' % (base + '.psh')]
     import textwrap
@@ -321,3 +357,5 @@ if __name__ == '__main__':
         for alpha in (False, True):
             for capture in ('packed', 'tiled'):
                 print(generate(live, alpha, capture))
+        for capture in ('packed', 'tiled'):
+            print(generate(live, True, capture, True))
