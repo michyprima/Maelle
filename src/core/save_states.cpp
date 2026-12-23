@@ -29,7 +29,7 @@
 #include "file_lock.h"
 
 const char *SaveStates::stateTag = "NOOD";
-const uint32_t SaveStates::stateVersion = 26;
+const uint32_t SaveStates::stateVersion = 27;
 
 // States from older versions back to this one still load; what they lack gets the values it has after power-up
 // To add to a component's state, bump stateVersion, write the new values in saveState, and in loadState read them only

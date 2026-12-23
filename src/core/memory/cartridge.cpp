@@ -753,6 +753,10 @@ void CartridgeNds::saveState(FILE *file) {
     fwrite(nandBuffer, 1, sizeof(nandBuffer), file);
     fwrite(&writeEnable, sizeof(writeEnable), 1, file);
     fwrite(&writeProtect, sizeof(writeProtect), 1, file);
+    fwrite(&halfKbGuess, sizeof(halfKbGuess), 1, file);
+    fwrite(&evenSaveRead, sizeof(evenSaveRead), 1, file);
+    fwrite(&oddSaveRead, sizeof(oddSaveRead), 1, file);
+    fwrite(guessWrite, 1, sizeof(guessWrite), file);
 }
 
 void CartridgeNds::loadState(FILE *file, uint32_t version) {
@@ -799,7 +803,19 @@ void CartridgeNds::loadState(FILE *file, uint32_t version) {
         writeEnable = false;
         writeProtect = 0;
     }
-    halfKbGuess = false;
+
+    // States before version 27 don't have what's known so far about an undetected or guessed save type, so start without
+    // it, which leaves a guessed type as it is
+    if (version >= 27) {
+        fread(&halfKbGuess, sizeof(halfKbGuess), 1, file);
+        fread(&evenSaveRead, sizeof(evenSaveRead), 1, file);
+        fread(&oddSaveRead, sizeof(oddSaveRead), 1, file);
+        fread(guessWrite, 1, sizeof(guessWrite), file);
+    }
+    else {
+        halfKbGuess = evenSaveRead = oddSaveRead = false;
+        memset(guessWrite, 0, sizeof(guessWrite));
+    }
 
     // A state only says where a read under way is in the ROM, as the core that saved it held the ROM: read from the file
     // or kept in RAM, which can differ from this one, and with whatever section of it this core has loaded since. So
@@ -1396,6 +1412,17 @@ void CartridgeNds::writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value) {
 }
 
 void CartridgeNds::deselectAuxSpi(bool cpu) {
+    // Settle the save type by the whole first write, or note a read's length for that; a read of 4 bytes can be a single
+    // byte after a 2 byte address, so it says nothing
+    if (saveSize == -1 && auxWriteCount[cpu] > 1) {
+        if (auxCommand[cpu] == 0x02)
+            settleFirstWrite(cpu);
+        else if (auxCommand[cpu] == 0x03 && (auxWriteCount[cpu] & 1))
+            oddSaveRead = true;
+        else if (auxCommand[cpu] == 0x03 && auxWriteCount[cpu] >= 6)
+            evenSaveRead = true;
+    }
+
     // Writing has to be enabled again after each write, program or erase (GBATEK)
     if (auxWriteCount[cpu] > 0) {
         switch (auxCommand[cpu]) {
@@ -1409,6 +1436,31 @@ void CartridgeNds::deselectAuxSpi(bool cpu) {
         }
     }
     auxWriteCount[cpu] = 0;
+}
+
+void CartridgeNds::settleFirstWrite(bool cpu) {
+    // Reads and writes of an even number of bytes have an even length after the 1 byte address of EEPROM 0.5KB, counting
+    // the command byte, and an odd one after the 2 byte address of larger EEPROMs. Star Wars Episode III only shows it's
+    // for EEPROM 0.5KB this way, reading and then writing 8 bytes. Some games also write an odd number of bytes to
+    // larger EEPROMs, so the write's length isn't enough: the reads before it have to agree, with at least one of an even
+    // length and none of an odd one. A write for EEPROM 0.5KB also has to fit in a 16 byte page; anything else is for
+    // EEPROM 64KB
+    uint32_t count = auxWriteCount[cpu];
+    bool half = evenSaveRead && !oddSaveRead && count >= 6 && count <= 18 && !(count & 1) &&
+        (guessWrite[1] & 0xF) + count - 2 <= 16;
+    LOG_INFO("Detected EEPROM %s save type\n", half ? "0.5KB" : "64KB");
+    resizeSave(half ? 0x200 : 0x10000, false);
+    replaySaveWrite(cpu, count);
+}
+
+void CartridgeNds::replaySaveWrite(bool cpu, int count) {
+    // Send the start of a write again, now that the save type is known, leaving the chip selected
+    uint16_t cnt = auxSpiCnt[cpu];
+    auxSpiCnt[cpu] |= BIT(6);
+    auxWriteCount[cpu] = 0;
+    for (int i = 0; i < count; i++)
+        writeAuxSpiData(cpu, (i == 0) ? 0x02 : guessWrite[i]);
+    auxSpiCnt[cpu] = cnt;
 }
 
 void CartridgeNds::writeRomCmdOutL(bool cpu, uint32_t mask, uint32_t value) {
@@ -1455,9 +1507,19 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 resizeSave(0x200, false);
                 break;
 
-            case 0x02: // EEPROM 64KB: Write to memory
+            case 0x02: // EEPROM 0.5KB or 64KB: Write to memory
+                // Hold back the start of the write until its length shows the type, which a write longer than a 16 byte
+                // page after a 1 byte address already does
+                if (auxWriteCount[cpu] < 18) {
+                    guessWrite[auxWriteCount[cpu]++] = value;
+                    auxSpiData[cpu] = 0;
+                    if (!(auxSpiCnt[cpu] & BIT(6))) // Deselect chip
+                        deselectAuxSpi(cpu);
+                    return;
+                }
                 LOG_INFO("Detected EEPROM 64KB save type\n");
                 resizeSave(0x10000, false);
+                replaySaveWrite(cpu, 18);
                 break;
 
             case 0x0A: // FLASH 512KB: Page write
@@ -1483,10 +1545,9 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                 if (auxWriteCount[cpu] == 1)
                     auxAddress[cpu] = value;
                 // Keep track of the write count
-                if (auxSpiCnt[cpu] & BIT(6)) // Keep chip selected
-                    auxWriteCount[cpu]++;
-                else // Deselect chip
-                    auxWriteCount[cpu] = 0;
+                auxWriteCount[cpu]++;
+                if (!(auxSpiCnt[cpu] & BIT(6))) // Deselect chip
+                    deselectAuxSpi(cpu);
                 return;
 
             default:
@@ -1538,12 +1599,7 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value) {
                     mutex.lock();
                     memset(save, 0xFF, 0x10000);
                     mutex.unlock();
-                    uint16_t cnt = auxSpiCnt[cpu];
-                    auxSpiCnt[cpu] |= BIT(6);
-                    auxWriteCount[cpu] = 0;
-                    for (int i = 0; i < 18; i++)
-                        writeAuxSpiData(cpu, (i == 0) ? 0x02 : guessWrite[i]);
-                    auxSpiCnt[cpu] = cnt;
+                    replaySaveWrite(cpu, 18);
                     writeAuxSpiData(cpu, value);
                     return;
                 }

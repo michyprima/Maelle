@@ -234,6 +234,8 @@ private:
     void checkWord();
     void growFlashSave(uint32_t address);
     void deselectAuxSpi(bool cpu);
+    void settleFirstWrite(bool cpu);
+    void replaySaveWrite(bool cpu, int count);
     uint8_t readSaveStatus();
     bool isWriteProtected(uint32_t address);
     bool encrypted[2] = {}, dsiKey[2] = {};
@@ -246,6 +248,7 @@ private:
     uint8_t auxSpiData[2] = {};
     bool writeEnable = false;
     bool halfKbGuess = false;
+    bool evenSaveRead = false, oddSaveRead = false;
     uint8_t guessWrite[18] = {};
     uint8_t writeProtect = 0;
     uint32_t romCtrl[2] = {};
