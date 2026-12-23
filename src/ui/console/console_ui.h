@@ -120,6 +120,9 @@ public:
     static void *blankHiRes; // A blank texture for screens without high-res 3D, which shows their native 3D
     static int hiResScreens; // The screens the 3D is on: bit 0 for the top, bit 1 for the bottom
     static inline uint16_t hiResFade = 0; // The master brightness it's shown with, see Gpu::fadeLevel
+    static inline uint32_t *hiResBlendData = nullptr; // The 2D pixels blended over it, see Gpu::takeBlendPlane
+    static inline uint16_t hiResBlend = 0; // Their blend factors, see Gpu::lastBlend3D
+    static inline void *blendTextures[2] = {}; // Textures of each screen's half of them, or null for a screen without
     static int hiResShift; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
     static CaptureOut captureData; // The high-res 3D frame of a capture the other screen shows, taken from the core
     static void *hiResCaptureTexture; // A texture of that frame, or null when there isn't one

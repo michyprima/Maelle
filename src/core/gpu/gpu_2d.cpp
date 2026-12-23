@@ -296,10 +296,19 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
     if (uint16_t mode = masterBright & 0xC000; mode == 0x4000 || mode == 0x8000)
         if (uint16_t factor = std::min(masterBright & 0x1F, 16)) fade = mode | factor;
 
+    // Get the alpha blending factors, up to 16, which mark pixels blended over 3D when they're the frame's
+    uint16_t blend = std::min(bldAlpha & 0x1F, 16) | (std::min((bldAlpha >> 8) & 0x1F, 16) << 8);
+
     if (line == 0) {
         frameShiftSet = false;
         frameFade = fade;
+        frameBlend = blend;
+        if (frameBlends) {
+            memset(blendLines, 0, sizeof(blendLines));
+            frameBlends = false;
+        }
     }
+    markBlends = (engine == 0 && blend == frameBlend && fade == frameFade && core->gpu3DRenderer.getScale() > 1);
 
     // Build the layers unless nothing would see them, when the display shows something else and engine A's
     // display capture doesn't take them
@@ -330,6 +339,11 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
         if (nativeLine3D) {
             for (int i = 0; i < 256; i++)
                 if (dst[i] & BIT(26)) dst[i] &= 0x3FFFF;
+        }
+        else if (lineBlends) {
+            // Blending marked the pixels that put 2D over 3D, with their 2D pixels in the line's row of blendPlane
+            blendLines[line] = true;
+            frameBlends = true;
         }
         break;
     }
@@ -365,11 +379,12 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
         break;
     }
     }
+    lineBlends = false;
 
     // Apply master brightness (DS-only, 18-bit), through a table of what each 6-bit level becomes
     // Pixels showing 3D or a captured 3D frame stay marked, and the high-res 3D drawn over them is faded the same way; that
     // takes one brightness for the whole frame, so on lines with another one they're shown at the DS's resolution instead
-    uint32_t marks = (fade == frameFade) ? (BIT(26) | BIT(27)) : 0;
+    uint32_t marks = (fade == frameFade) ? (BIT(26) | BIT(27) | BIT(28)) : 0;
     uint32_t *pixel = &framebuffer[line * 256];
     if (fade) {
         uint8_t levels[64];
@@ -483,6 +498,10 @@ void Gpu2D::drawLayers(int line) {
         return;
     }
 
+    // With high-res 3D, pixels that alpha blend 2D over 3D get bit 28, which display capture ignores, and their 2D pixel
+    // goes in the line's row of blendPlane; a line whose 3D is scrolled unlike the frame's shows 3D at the DS's resolution
+    uint32_t *blendRow = (markBlends && !nativeLine3D && blendPlane) ? &blendPlane[line * 256] : nullptr;
+
     // Blend the layers to form the final image
     for (int mode = (bldCnt >> 6) & 0x3, i = 0; i < 256; i++) {
         // Check if blending can/should be performed
@@ -536,6 +555,17 @@ void Gpu2D::drawLayers(int line) {
             uint8_t r = std::min((((layers[0][i] >> 0) & 0x3F) * eva + ((blend >> 0) & 0x3F) * evb) / 16, 63U);
             uint8_t g = std::min((((layers[0][i] >> 6) & 0x3F) * eva + ((blend >> 6) & 0x3F) * evb) / 16, 63U);
             uint8_t b = std::min((((layers[0][i] >> 12) & 0x3F) * eva + ((blend >> 12) & 0x3F) * evb) / 16, 63U);
+            if (blendRow && (layers[1][i] & BIT(26))) {
+                // Claim the row's cache blocks at its first such pixel, since the plane is usually a new buffer and the
+                // row's other pixels aren't read
+                if (!lineBlends)
+                    for (int j = 0; j < 256; j += 8)
+                        claimBlock(&blendRow[j]);
+                blendRow[i] = layers[0][i] & 0x3FFFF;
+                layers[0][i] = BIT(28) | (b << 12) | (g << 6) | r;
+                lineBlends = true;
+                continue;
+            }
             layers[0][i] = (b << 12) | (g << 6) | r;
             continue;
         }

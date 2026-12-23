@@ -632,6 +632,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             waitForFrame(core->gpu);
         bool newFrame = core->gpu.getFrame(out, gbaMode, hiRes3D ? &hiRes : nullptr, &screens3D, takePacked, &shift3D,
             &captured);
+        uint32_t *blendPlane = (newFrame && hiRes) ? core->gpu.takeBlendPlane() : nullptr;
 
         // Show a new game's screens black until its first frame, instead of the last game's screens; the black frame
         // replaces the last one like a new frame would, without 3D or packed pixels
@@ -741,6 +742,13 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             if (hiResTexture) destroyHiResTexture(hiResTexture);
             destroyHiResTexture(hiResCaptureTexture);
             destroyHiResTexture(captureSourceTexture);
+            for (void *&texture : blendTextures) {
+                destroyHiResTexture(texture);
+                texture = nullptr;
+            }
+            Gpu::freeHiRes3D(hiResBlendData);
+            hiResBlendData = blendPlane;
+            hiResBlend = core->gpu.lastBlend3D;
             uint32_t *lastHiRes = hiResData;
             Gpu::freeHiRes3D(hiResData);
             Gpu::freeHiRes3D(captureData.hiRes);
@@ -753,6 +761,11 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             hiResTiled = hiRes && core->gpu.lastHiResTiled;
             hiResTexture = hiResTiled ? createTiled3DTexture(hiRes, scale3D) :
                 hiRes3D ? createHiResTexture(hiRes, !core->gpu.lastHiResOnGpu) : nullptr;
+            // The 2D pixels blended over the 3D, on the screens it's on; the core wrote them, so they're flushed
+            for (int i = 0; i < 2; i++) {
+                if (hiResTexture && hiResBlendData && (hiResScreens & (1 << i)))
+                    blendTextures[i] = createPackedTexture(&hiResBlendData[i * 256 * 192], 256, 192);
+            }
             // A capture's frame is usually the last frame's 3D, flushed when it was shown, or this frame's, flushed just now
             // Its source is the last frame, which was flushed when it was shown too; engine A's half of it says which
             // pixels the capture had 3D on, or every pixel did when it has none
@@ -1336,6 +1349,12 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
     if (hiResTexture) destroyHiResTexture(hiResTexture);
     destroyHiResTexture(hiResCaptureTexture);
     destroyHiResTexture(captureSourceTexture);
+    for (void *&texture : blendTextures) {
+        destroyHiResTexture(texture);
+        texture = nullptr;
+    }
+    Gpu::freeHiRes3D(hiResBlendData);
+    hiResBlendData = nullptr;
     Gpu::freeHiRes3D(hiResData);
     Gpu::freeHiRes3D(captureData.hiRes);
     Gpu::freeHiRes3D(captureData.source);

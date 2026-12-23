@@ -130,6 +130,7 @@ Gpu::~Gpu() {
 
     // Clean up any queued framebuffers
     freeFramebuffer(drawBuffer);
+    freeFramebuffer(drawBlend);
     discardFrames();
 }
 
@@ -149,8 +150,11 @@ void Gpu::discardFrames() {
         freeFramebuffer(buffers.hiRes3D);
         freeFramebuffer(buffers.captured.hiRes);
         freeFramebuffer(buffers.captured.source);
+        freeFramebuffer(buffers.blend);
         framebuffers.pop();
     }
+    freeFramebuffer(blendPlane);
+    blendPlane = nullptr;
     dropCapture();
 }
 
@@ -337,6 +341,9 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
     lastHiResOnGpu = buffers.hiResOnGpu;
     lastHiResTiled = buffers.tiled;
     lastFade3D = buffers.fade3D;
+    lastBlend3D = buffers.blend3D;
+    freeFramebuffer(blendPlane); // The last frame's, if the caller didn't take it
+    blendPlane = nullptr;
 
     // When the caller takes high-res 3D frames to draw them itself, output native frames with 3D pixels marked
     int scale = std::max(2, core->gpu3DRenderer.getScale());
@@ -433,7 +440,10 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                     bool capture = !(value & BIT(26)) && (value & BIT(27)) && cap.hiRes &&
                         (!cap.source || (cap.source[cap.sourceHalf * 256 * 192 + row + x] & BIT(26)));
                     int src = x + (capture ? cap.shift : buffers.shift3D);
-                    const uint32_t *pixels = capture ? cap.hiRes : (value & BIT(26)) ? buffers.hiRes3D : nullptr;
+                    // A pixel that blended 2D over 3D blends its 2D pixel over the high-res 3D instead
+                    bool blend = (value & BIT(28)) && buffers.blend;
+                    uint32_t top = blend ? buffers.blend[y * 256 + x] : 0;
+                    const uint32_t *pixels = capture ? cap.hiRes : (value & BIT(26)) || blend ? buffers.hiRes3D : nullptr;
                     uint16_t fade = capture ? cap.fade : buffers.fade3D;
                     if (src < 0 || src >= 256) pixels = nullptr;
                     if (pixels) pixels += row * scale * scale + src * scale;
@@ -442,7 +452,8 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                         for (int dx = 0; dx < scale; dx++) {
                             int i = dy * width + dx;
                             uint32_t sample = pixels ? pixels[i] : 0;
-                            dst[i] = rgb6ToRgb8((sample & 0xFC0000) ? fadeColor(sample, fade) : value);
+                            if (blend && (sample & 0xFC0000)) sample = blendColor(top, sample, buffers.blend3D) | 0xFC0000;
+                            dst[i] = rgb6ToRgb8(!(sample & 0xFC0000) ? value : fade ? fadeColor(sample, fade) : sample);
                         }
                     }
                 }
@@ -477,9 +488,11 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
         *hiRes3D = buffers.hiRes3D;
         if (screens3D) *screens3D = buffers.screens3D;
         if (shift3D) *shift3D = buffers.shift3D;
+        blendPlane = buffers.blend;
     }
     else {
         freeFramebuffer(buffers.hiRes3D);
+        freeFramebuffer(buffers.blend);
     }
     if (hiRes3D && captured) {
         *captured = buffers.captured;
@@ -821,6 +834,7 @@ void Gpu::scanline355() {
             for (uint32_t swaps: lineSwaps)
                 mixed |= (swaps != first);
             bool swapped = first;
+            uint32_t *drawnFrame = drawBuffer;
             if (drawBuffer) {
                 // Use the buffer the engines drew into, fixing the screen order of lines sent with the other display swap
                 buffers.framebuffer = drawBuffer;
@@ -881,8 +895,23 @@ void Gpu::scanline355() {
                 }
                 // BG0HOFS scrolls the 3D layer, so the high-res frame is read moved by the scroll the 2D engine drew it
                 // with, as DS pixels; copying it moved here instead cost the console ~7.8 ms a frame
-                buffers.fade3D = (fastFrame ? drawers[0] : &core->gpu2D[0])->getFrameFade();
-                buffers.shift3D = (fastFrame ? drawers[0] : &core->gpu2D[0])->get3DShift();
+                Gpu2D *engineA = fastFrame ? drawers[0] : &core->gpu2D[0];
+                buffers.fade3D = engineA->getFrameFade();
+                buffers.shift3D = engineA->get3DShift();
+                // Hand over the plane of 2D pixels engine A blended over 3D, moving the rows of lines sent with another
+                // display swap than the one it drew with, like their lines were; it has them only when engine A drew
+                // this frame into drawBuffer
+                if (buffers.hiRes3D && engineA->hasFrameBlends() && drawBlend && buffers.framebuffer == drawnFrame) {
+                    for (int y = 0; y < 192; y++) {
+                        bool swap = bool(lineSwaps[y >> 5] & BIT(y & 31));
+                        if (swap != drawSwap && engineA->hasBlendLine(y))
+                            memcpy(&drawBlend[(swap ? 0 : 256 * 192) + y * 256], &drawBlend[(swap ? 256 * 192 : 0) + y * 256],
+                                256 * sizeof(uint32_t));
+                    }
+                    buffers.blend = drawBlend;
+                    buffers.blend3D = engineA->getFrameBlend();
+                    drawBlend = nullptr;
+                }
                 HB_ADD_US(HB_EMU_HIRES_US, hbHiRes);
                 EP_ADD(EP_HIRES, hiRes);
                 // Engine A's lines, with the 3D, are on the top screen with display swap, and on both if it changed
@@ -921,6 +950,7 @@ void Gpu::scanline355() {
         freeFramebuffer(drawBuffer);
         drawBuffer = nullptr;
         core->gpu2D[0].setFramebuffer(nullptr);
+        core->gpu2D[0].setBlendPlane(nullptr);
         core->gpu2D[1].setFramebuffer(nullptr);
 
         // Update the frame count to skip frames when non-zero
@@ -973,6 +1003,17 @@ void Gpu::scanline355() {
             drawSwap = (powCnt1 & BIT(15));
             core->gpu2D[0].setFramebuffer(&drawBuffer[drawSwap ? 0 : (256 * 192)]);
             core->gpu2D[1].setFramebuffer(&drawBuffer[drawSwap ? (256 * 192) : 0]);
+
+            // With high-res 3D, engine A writes the 2D pixels it blends over 3D straight into a plane laid out like the
+            // frame, which is kept for the next frame unless this one hands it over
+            if (core->gpu3DRenderer.getScale() > 1) {
+                if (!drawBlend) drawBlend = newFramebuffer(256 * 192 * 2);
+            }
+            else if (drawBlend) {
+                freeFramebuffer(drawBlend);
+                drawBlend = nullptr;
+            }
+            core->gpu2D[0].setBlendPlane(drawBlend ? &drawBlend[drawSwap ? 0 : (256 * 192)] : nullptr);
         }
 
         // Start the 2D threads if enabled, one per engine, on different cores where threads can be placed
@@ -993,6 +1034,7 @@ void Gpu::scanline355() {
                     drawers[i]->copyRegisters(core->gpu2D[i]);
                     drawers[i]->copyOam();
                     drawers[i]->setFramebuffer(core->gpu2D[i].getFramebuffer());
+                    drawers[i]->setBlendPlane(core->gpu2D[i].getBlendPlane());
 #ifdef FAST2D_CHECK
                     fastTargets[i] = drawers[i]->getFramebuffer();
 #endif

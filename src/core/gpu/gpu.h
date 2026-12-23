@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <condition_variable>
@@ -71,6 +72,7 @@ public:
     bool acceptsTiled3D = false; // Only the GX2 frontend consumes tiled frames
     bool lastHiResTiled = false;
     uint16_t lastFade3D = 0; // The master brightness the last frame's high-res 3D is shown with, see fadeLevel
+    uint16_t lastBlend3D = 0; // The blend factors of its pixels with bit 28, EVA in the low byte and EVB in the high one
     bool lastHiResOnGpu = false; // The last high-res frame is ready for texture sampling without a CPU flush
     bool frontendGhosting = false; // Whether the caller averages frames itself for ghosting, so getFrame doesn't
     int frontendUpscale = -1; // Whether getFrame upscales frames, or -1 to do it with high-res 3D
@@ -84,6 +86,22 @@ public:
         // for none
         int factor = fade & 0x1F;
         return (fade & BIT(14)) ? (level + (63 - level) * factor / 16) : (level - level * factor / 16);
+    }
+
+    static uint32_t blendColor(uint32_t top, uint32_t below, uint16_t factors) {
+        // Alpha blend two packed colors as the 2D engine does, with EVA in the low byte of the factors and EVB in the high
+        uint32_t eva = factors & 0xFF, evb = factors >> 8, color = 0;
+        for (int shift = 0; shift < 18; shift += 6)
+            color |= std::min((((top >> shift) & 0x3F) * eva + ((below >> shift) & 0x3F) * evb) / 16, 63U) << shift;
+        return color;
+    }
+
+    uint32_t *takeBlendPlane() {
+        // Take the last frame's plane of 2D pixels blended over its high-res 3D, on pixels with bit 28, as packed colors
+        // with nothing above bit 17, freed with freeHiRes3D; it's laid out like the frame, and null when it has none
+        uint32_t *plane = blendPlane;
+        blendPlane = nullptr;
+        return plane;
     }
 
     static uint32_t fadeColor(uint32_t color, uint16_t fade) {
@@ -149,6 +167,8 @@ private:
         bool tiled = false;
         int screens3D = 0; // The screens engine A's lines went to, so the high-res 3D goes over them: bit 0 for the top
         uint16_t fade3D = 0; // Engine A's master brightness, which the 3D pixels have but the high-res 3D frame doesn't
+        uint32_t *blend = nullptr; // The 2D pixels engine A blended over 3D on pixels with bit 28, laid out like the frame
+        uint16_t blend3D = 0; // Their blend factors, see lastBlend3D
         int shift3D = 0; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
         CaptureOut captured; // The high-res 3D of a capture the other screen shows, on pixels with bit 27
         uint32_t id = 0; // The frame's number
@@ -156,6 +176,8 @@ private:
 
     std::queue<Buffers> framebuffers;
     uint32_t *drawBuffer = nullptr;
+    uint32_t *blendPlane = nullptr; // The last frame's plane of blended 2D pixels, until the caller takes it
+    uint32_t *drawBlend = nullptr; // The plane engine A writes them into while drawing into drawBuffer, laid out like it
     bool drawSwap = false;
     uint32_t lineSwaps[6] = {}; // The display swap each visible line was sent out with, since it can change mid-frame
     std::atomic<bool> ready;

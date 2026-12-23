@@ -101,6 +101,11 @@ public:
     uint32_t *getFramebuffer() { return framebuffer; }
     int get3DShift() { return frameShiftSet ? frameShift3D : 0; }
     uint16_t getFrameFade() { return frameFade; }
+    uint16_t getFrameBlend() { return frameBlend; }
+    bool hasFrameBlends() { return frameBlends; }
+    bool hasBlendLine(int line) { return blendLines[line]; }
+    void setBlendPlane(uint32_t *plane) { blendPlane = plane; }
+    uint32_t *getBlendPlane() { return blendPlane; }
     void setFramebuffer(uint32_t *buffer) { framebuffer = buffer ? buffer : ownFramebuffer; }
     uint32_t *getRawLine() { return layers[0]; }
 
@@ -173,6 +178,16 @@ private:
     int frameShift3D = 0; // The frame's 3D scroll, as a signed offset the high-res 3D frame is moved by
     bool frameShiftSet = false; // Whether a line of the frame has drawn 3D yet
     uint16_t frameFade = 0; // The master brightness of the frame's first line, which the high-res 3D is faded by
+
+    // With high-res 3D, engine A's pixels that alpha blend a 2D pixel over 3D keep their native color, marked with bit 28,
+    // and the 2D pixel goes in a plane of its own, so the frontend can blend it over the high-res 3D instead; that takes
+    // one pair of blend factors for the whole frame, so lines with others are left at the DS's resolution
+    bool markBlends = false; // Whether the line being drawn marks such pixels
+    bool lineBlends = false; // Whether it has any yet
+    uint16_t frameBlend = 0; // The frame's first line's blend factors, EVA in the low byte and EVB in the high one
+    bool frameBlends = false; // Whether any line of the frame has marked pixels
+    bool blendLines[192] = {}; // The lines that have them, whose 2D pixels are in blendPlane
+    uint32_t *blendPlane = nullptr; // Where the 2D pixels of each line go, as packed colors, or null for none
 
     uint32_t dispCnt = 0;
     uint16_t bgCnt[4] = {};
