@@ -701,6 +701,14 @@ size_t ConsoleUI::screenTargetBytes() {
     return bytes;
 }
 
+static void setFade(float *values, uint16_t fade) {
+    // Set what the screen shaders multiply a high-res 3D frame's 6-bit color levels by and then add before rounding them
+    // down, which gives the same levels as Gpu::fadeLevel for every brightness
+    int factor = fade & 0x1F;
+    values[0] = (16 - factor) / 16.0f;
+    values[1] = !fade ? 0 : (fade & BIT(14)) ? (63 * factor / 16.0f) : (15 / 16.0f);
+}
+
 void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResScreens, int hiResShift, bool packed, bool high,
         void *hiResCapture, int hiResCaptureShift, void *captureSource) {
     // Build both screens into the next targets, at the selected scale if high, putting the high-res 3D over the screen it's
@@ -743,7 +751,8 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
         GX2SetPixelSampler(&samplers[0], screenShaders.pixelShader->samplerVars[0].location);
         GX2Texture *screenHiRes = (GX2Texture*)(hasHiRes ? hiRes : hasCapture ? hiResCapture : blankHiRes);
         float offset[] = { hasHiRes ? hiResShift / 256.0f : hasCapture ? hiResCaptureShift / 256.0f : 0.0f,
-            captureShader ? 1.0f / 16 : 1.0f / 8, 0, 0 };
+            captureShader ? 1.0f / 16 : 1.0f / 8, 1, 0 };
+        if (hasHiRes || hasCapture) setFade(&offset[2], hasHiRes ? hiResFade : captureData.fade);
         GX2SetPixelUniformReg(0, 4, offset);
         GX2SetPixelTexture(screenHiRes, screenShaders.pixelShader->samplerVars[1].location);
         GX2SetPixelSampler(&samplers[0], screenShaders.pixelShader->samplerVars[1].location);
@@ -884,16 +893,21 @@ static void shaderTest() {
     const char *names[] = { "2D pixels", "3D pixels without high-res 3D", "High-res 3D over 3D pixels", "GBA pixels",
         "Captured 2D pixels", "Captured 3D pixels without high-res 3D", "High-res 3D over captured 3D pixels" };
     uint32_t failed = 0;
-    for (int test = 0; test < 14; test++) {
-        bool tiled = test >= 7;
+    // The tests run without a fade first, then the ones that show high-res 3D again with some of each kind of fade
+    const uint16_t fades[] = { 0, 0x4001, 0x4005, 0x4008, 0x400D, 0x4010, 0x8001, 0x8005, 0x8008, 0x800D, 0x8010 };
+    for (int test = 0; test < 14 * 11; test++) {
+        bool tiled = test % 14 >= 7;
         int pass = test % 7;
+        uint16_t fade = fades[test / 14];
         if (tiled && pass == 3) continue;
+        if (fade && pass != 2 && pass != 6) continue;
         if (tiled && !ConsoleUI::tiledReady) {
             fprintf(file, "Tiled shader failed to load\n");
             failed++;
             break;
         }
         if (tiled) fprintf(file, "Tiled RGBA8: ");
+        if (fade) fprintf(file, "Fade %04X: ", fade);
         // The color under test is always the pixel's index; high-res alphas cycle through 1-63
         for (uint32_t i = 0; i < size * size; i++) {
             uint32_t junk = testHash(i), other = testHash(i + 0x12345);
@@ -961,7 +975,9 @@ static void shaderTest() {
         GX2SetVertexShader(shaders.vertexShader);
         GX2SetPixelShader(shaders.pixelShader);
         if (pass != 3) {
-            float offset[] = { 0, pass > 3 ? 1.0f / 16 : 1.0f / 8, 0, 0 }; // High-res 3D read where it is, as for a 3D layer that isn't scrolled
+            // High-res 3D is read where it is, as for a 3D layer that isn't scrolled
+            float offset[] = { 0, pass > 3 ? 1.0f / 16 : 1.0f / 8, 1, 0 };
+            setFade(&offset[2], fade);
             GX2SetPixelUniformReg(0, 4, offset);
         }
         GX2SetAttribBuffer(0, sizeof(composePositions), 2 * sizeof(float), composePositions);
@@ -992,7 +1008,7 @@ static void shaderTest() {
             for (uint32_t x = 0; x < size; x++) {
                 uint32_t i = y * size + x;
                 uint32_t got = ((uint32_t*)target.surface.image)[y * target.surface.pitch + x];
-                uint32_t c = (pass == 3) ? (((i & 0x1F) << 1) | ((i & 0x3E0) << 2) | ((i & 0x7C00) << 3)) : i;
+                uint32_t c = (pass == 3) ? (((i & 0x1F) << 1) | ((i & 0x3E0) << 2) | ((i & 0x7C00) << 3)) : Gpu::fadeColor(i, fade);
                 uint32_t want = (((c >> 0) & 0x3F) * 255 / 63) << 24 | (((c >> 6) & 0x3F) * 255 / 63) << 16 |
                     (((c >> 12) & 0x3F) * 255 / 63) << 8 | 0xFF;
                 if (got == want) continue;

@@ -100,6 +100,7 @@ public:
 
     uint32_t *getFramebuffer() { return framebuffer; }
     int get3DShift() { return frameShiftSet ? frameShift3D : 0; }
+    uint16_t getFrameFade() { return frameFade; }
     void setFramebuffer(uint32_t *buffer) { framebuffer = buffer ? buffer : ownFramebuffer; }
     uint32_t *getRawLine() { return layers[0]; }
 
@@ -171,6 +172,7 @@ private:
     bool nativeLine3D = false; // Whether the line being drawn has the 3D layer scrolled unlike the frame's first
     int frameShift3D = 0; // The frame's 3D scroll, as a signed offset the high-res 3D frame is moved by
     bool frameShiftSet = false; // Whether a line of the frame has drawn 3D yet
+    uint16_t frameFade = 0; // The master brightness of the frame's first line, which the high-res 3D is faded by
 
     uint32_t dispCnt = 0;
     uint16_t bgCnt[4] = {};

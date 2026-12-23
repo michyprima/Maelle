@@ -21,7 +21,7 @@
 ; the channels holding the bytes of each word from the top: bit 26, then 6-bit alpha and the top of blue, then the
 ; rest of blue and the top of green, then the rest of green and red. Where the screen shows 3D and the high-res pixel
 ; has alpha, the high-res color replaces the screen's; the high-res texture is read C0.x further across, which moves it
-; with the 3D layer's scroll. Byte values are rounded to whole numbers and bits are split
+; with the 3D layer's scroll. C0.z and C0.w fade the high-res color as in screen_packed_wiiu.psh. Byte values are rounded to whole numbers and bits are split
 ; with floor. Each instruction group has a single instruction, since groups can't read the same channel of different
 ; registers at once, which the assembler doesn't check; the first group's two only read R0.
 00 ALU: ADDR(32) CNT(2)
@@ -30,7 +30,7 @@
 01 TEX: ADDR(96) CNT(2) VALID_PIX
     1  SAMPLE R2, R0.xy00, t0, s0
     2  SAMPLE R3, R11.xy00, t1, s1
-02 ALU: ADDR(34) CNT(47)
+02 ALU: ADDR(34) CNT(53)
     3  x: MULADD R4.x, R3.y, (0x437F0000, 255.0f).x, 0.5f
     4  y: MULADD R4.y, R3.z, (0x437F0000, 255.0f).x, 0.5f
     5  z: MULADD R4.z, R3.w, (0x437F0000, 255.0f).x, 0.5f
@@ -48,21 +48,27 @@
    17  y: MULADD R6.y, R6.x, (0xC2800000, -64.0f).x, R4.z
    18  z: MULADD R6.z, R5.y, (0x41800000, 16.0f).x, R5.z
    19  w: MULADD R6.w, R5.w, 4.0f, R6.x
-   20  x: MUL R7.x, R6.y, (0x3C820821, 0.015873017f).x
-   21  y: MUL R7.y, R6.w, (0x3C820821, 0.015873017f).x
-   22  z: MUL R7.z, R6.z, (0x3C820821, 0.015873017f).x
-   23  x: SETGE R8.x, R5.x, 0.5f
-   24  y: SETGT R8.y, 0.5f, R2.w
-   25  x: MUL R8.x, R8.x, R8.y
-   26  x: ADD R9.x, R7.x, -R2.x
-   27  y: ADD R9.y, R7.y, -R2.y
-   28  z: ADD R9.z, R7.z, -R2.z
-   29  x: MULADD R10.x, R9.x, R8.x, R2.x
-   30  y: MULADD R10.y, R9.y, R8.x, R2.y
-   31  z: MULADD R10.z, R9.z, R8.x, R2.z
-   32  x: MUL R10.x, R10.x, R1.x
-   33  y: MUL R10.y, R10.y, R1.y
-   34  z: MUL R10.z, R10.z, R1.z
-   35  w: MOV R10.w, R1.w
+   20  y: MULADD R6.y, R6.y, C0.z, C0.w
+   21  y: FLOOR R6.y, R6.y
+   22  z: MULADD R6.z, R6.z, C0.z, C0.w
+   23  z: FLOOR R6.z, R6.z
+   24  w: MULADD R6.w, R6.w, C0.z, C0.w
+   25  w: FLOOR R6.w, R6.w
+   26  x: MUL R7.x, R6.y, (0x3C820821, 0.015873017f).x
+   27  y: MUL R7.y, R6.w, (0x3C820821, 0.015873017f).x
+   28  z: MUL R7.z, R6.z, (0x3C820821, 0.015873017f).x
+   29  x: SETGE R8.x, R5.x, 0.5f
+   30  y: SETGT R8.y, 0.5f, R2.w
+   31  x: MUL R8.x, R8.x, R8.y
+   32  x: ADD R9.x, R7.x, -R2.x
+   33  y: ADD R9.y, R7.y, -R2.y
+   34  z: ADD R9.z, R7.z, -R2.z
+   35  x: MULADD R10.x, R9.x, R8.x, R2.x
+   36  y: MULADD R10.y, R9.y, R8.x, R2.y
+   37  z: MULADD R10.z, R9.z, R8.x, R2.z
+   38  x: MUL R10.x, R10.x, R1.x
+   39  y: MUL R10.y, R10.y, R1.y
+   40  z: MUL R10.z, R10.z, R1.z
+   41  w: MOV R10.w, R1.w
 03 EXP_DONE: PIX0, R10
 END_OF_PROGRAM

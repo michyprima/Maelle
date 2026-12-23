@@ -748,6 +748,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             hiResData = hiRes;
             hiResScreens = screens3D;
             hiResShift = shift3D;
+            hiResFade = core->gpu.lastFade3D;
             captureData = captured;
             hiResTiled = hiRes && core->gpu.lastHiResTiled;
             hiResTexture = hiResTiled ? createTiled3DTexture(hiRes, scale3D) :
@@ -3068,7 +3069,7 @@ StateImage ConsoleUI::captureScreens() {
         int src = x + hiResShift;
         if (hiRes && (hiResScreens & (1 << (y / 192))) && (value & BIT(26)) && src >= 0 && src < 256) {
             uint32_t value2 = hiRes[((y % 192) * 256 * scale3D + src) * scale3D];
-            if (value2 & 0xFC0000) value = value2;
+            if (value2 & 0xFC0000) value = Gpu::fadeColor(value2, hiResFade);
         }
         return Gpu::rgb6ToRgb8(value);
     };

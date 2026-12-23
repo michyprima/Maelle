@@ -265,6 +265,7 @@ void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
             buffers.captured.hiRes = shareFramebuffer(capture.hiRes);
             buffers.captured.tiled = capture.tiled;
             buffers.captured.shift = capture.shift;
+            buffers.captured.fade = (fastFrame ? drawers[1] : &core->gpu2D[1])->getFrameFade();
             buffers.captured.source = source;
             buffers.captured.sourceHalf = capture.sourceHalf;
             if (!buffers.captured.hiRes) {
@@ -335,6 +336,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
     lastFrameId = buffers.id;
     lastHiResOnGpu = buffers.hiResOnGpu;
     lastHiResTiled = buffers.tiled;
+    lastFade3D = buffers.fade3D;
 
     // When the caller takes high-res 3D frames to draw them itself, output native frames with 3D pixels marked
     int scale = std::max(2, core->gpu3DRenderer.getScale());
@@ -432,6 +434,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                         (!cap.source || (cap.source[cap.sourceHalf * 256 * 192 + row + x] & BIT(26)));
                     int src = x + (capture ? cap.shift : buffers.shift3D);
                     const uint32_t *pixels = capture ? cap.hiRes : (value & BIT(26)) ? buffers.hiRes3D : nullptr;
+                    uint16_t fade = capture ? cap.fade : buffers.fade3D;
                     if (src < 0 || src >= 256) pixels = nullptr;
                     if (pixels) pixels += row * scale * scale + src * scale;
                     uint32_t *dst = &out[(y * width + x) * scale];
@@ -439,7 +442,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                         for (int dx = 0; dx < scale; dx++) {
                             int i = dy * width + dx;
                             uint32_t sample = pixels ? pixels[i] : 0;
-                            dst[i] = rgb6ToRgb8((sample & 0xFC0000) ? sample : value);
+                            dst[i] = rgb6ToRgb8((sample & 0xFC0000) ? fadeColor(sample, fade) : value);
                         }
                     }
                 }
@@ -878,6 +881,7 @@ void Gpu::scanline355() {
                 }
                 // BG0HOFS scrolls the 3D layer, so the high-res frame is read moved by the scroll the 2D engine drew it
                 // with, as DS pixels; copying it moved here instead cost the console ~7.8 ms a frame
+                buffers.fade3D = (fastFrame ? drawers[0] : &core->gpu2D[0])->getFrameFade();
                 buffers.shift3D = (fastFrame ? drawers[0] : &core->gpu2D[0])->get3DShift();
                 HB_ADD_US(HB_EMU_HIRES_US, hbHiRes);
                 EP_ADD(EP_HIRES, hiRes);

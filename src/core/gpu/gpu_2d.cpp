@@ -291,7 +291,16 @@ void Gpu2D::drawScanline(int line) {
 }
 
 void Gpu2D::drawScanline(int line, uint32_t capCnt) {
-    if (line == 0) frameShiftSet = false;
+    // Get the master brightness as its mode and a factor up to 16, or 0 if it doesn't change anything
+    uint16_t fade = 0;
+    if (uint16_t mode = masterBright & 0xC000; mode == 0x4000 || mode == 0x8000)
+        if (uint16_t factor = std::min(masterBright & 0x1F, 16)) fade = mode | factor;
+
+    if (line == 0) {
+        frameShiftSet = false;
+        frameFade = fade;
+    }
+
     // Build the layers unless nothing would see them, when the display shows something else and engine A's
     // display capture doesn't take them
     if (((dispCnt >> 16) & 0x3) == 1 || (engine == 0 && !(capCnt & BIT(24)) && ((capCnt >> 29) & 0x3) != 1))
@@ -304,8 +313,8 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
     // Copy the final image to the framebuffer
     switch ((dispCnt >> 16) & 0x3) { // Display mode
     case 0: // Display off
-        // Fill the display with white
-        memset(&framebuffer[line * 256], 0xFF, 256 * sizeof(uint32_t));
+        // Fill the display with white, without the bits that mark 3D pixels
+        std::fill_n(&framebuffer[line * 256], 256, 0x3FFFF);
         break;
 
     case 1: { // Layers
@@ -358,16 +367,21 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
     }
 
     // Apply master brightness (DS-only, 18-bit), through a table of what each 6-bit level becomes
-    uint32_t mode = (masterBright >> 14) & 0x3;
-    if (mode == 1 || mode == 2) {
-        if (uint8_t factor = std::min(masterBright & 0x1F, 16)) {
-            uint8_t levels[64];
-            for (int i = 0; i < 64; i++)
-                levels[i] = (mode == 1) ? (i + (63 - i) * factor / 16) : (i - i * factor / 16); // Increase or decrease
-            uint32_t *pixel = &framebuffer[line * 256];
-            for (int i = 0; i < 256; i++)
-                pixel[i] = (levels[(pixel[i] >> 12) & 0x3F] << 12) | (levels[(pixel[i] >> 6) & 0x3F] << 6) | levels[pixel[i] & 0x3F];
-        }
+    // Pixels showing 3D or a captured 3D frame stay marked, and the high-res 3D drawn over them is faded the same way; that
+    // takes one brightness for the whole frame, so on lines with another one they're shown at the DS's resolution instead
+    uint32_t marks = (fade == frameFade) ? (BIT(26) | BIT(27)) : 0;
+    uint32_t *pixel = &framebuffer[line * 256];
+    if (fade) {
+        uint8_t levels[64];
+        for (int i = 0; i < 64; i++)
+            levels[i] = Gpu::fadeLevel(i, fade);
+        for (int i = 0; i < 256; i++)
+            pixel[i] = (pixel[i] & marks) | (levels[(pixel[i] >> 12) & 0x3F] << 12) |
+                (levels[(pixel[i] >> 6) & 0x3F] << 6) | levels[pixel[i] & 0x3F];
+    }
+    else if (!marks) {
+        for (int i = 0; i < 256; i++)
+            pixel[i] &= 0x3FFFF;
     }
     EP_ADD_EMU(EP_2D_OUT, out);
 }

@@ -22,7 +22,8 @@
 ; frame as the 2D engine's packed 3D pixels: bit 26, then 6-bit alpha and the top of blue, then the rest of blue and
 ; the top of green, then the rest of green and red. Where the screen shows 3D and the high-res pixel has alpha, the
 ; high-res color replaces the screen's. The high-res texture is read C0.x further across, which moves it with the
-; 3D layer's scroll. Byte values are rounded to whole numbers and bits are split with floor, and
+; 3D layer's scroll. Its 6-bit colors are multiplied by C0.z, have C0.w added and are rounded down, which fades them by
+; the master brightness that the 2D engine already applied to the screen's. Byte values are rounded to whole numbers and bits are split with floor, and
 ; 6-bit colors become 8-bit ones as the CPU's table makes them, rounded down, with a margin since 255/63 isn't exact in
 ; floats. Independent instructions share groups by the rules in README.md, which the assembler doesn't check.
 00 ALU: ADDR(32) CNT(2)
@@ -31,53 +32,59 @@
 01 TEX: ADDR(128) CNT(2) VALID_PIX
     1  SAMPLE R2, R0.xy00, t0, s0
     2  SAMPLE R3, R7.xy00, t1, s1
-02 ALU: ADDR(34) CNT(83)
-    3  x: MULADD R11.x, R2.x, (0x437F0000, 255.0f).x, 0.5f
-       y: MULADD R11.y, R2.y, (0x437F0000, 255.0f).y, 0.5f
-       z: MULADD R11.z, R2.z, (0x437F0000, 255.0f).z, 0.5f
-       w: MULADD R11.w, R2.w, (0x437F0000, 255.0f).w, 0.5f
-    4  x: FLOOR R11.x, R11.x
-       y: MULADD R4.y, R3.z, (0x437F0000, 255.0f).x, 0.5f
-       z: MULADD R4.z, R3.w, (0x437F0000, 255.0f).y, 0.5f
-    5  x: MULADD R4.x, R3.y, (0x437F0000, 255.0f).x, 0.5f
-       z: FLOOR R11.z, R11.z
-       w: FLOOR R11.w, R11.w
-    6  x: FLOOR R4.x, R4.x
-       y: FLOOR R11.y, R11.y
-       z: FLOOR R4.z, R4.z
-       w: MOV R10.w, R1.w
-    7  x: MUL R14.x, R11.x, (0x3E800000, 0.25f).x
+02 ALU: ADDR(34) CNT(91)
+    3  x: MULADD R4.x, R3.y, (0x437F0000, 255.0f).x, 0.5f
+       y: MULADD R4.y, R3.z, (0x437F0000, 255.0f).y, 0.5f
+       z: MULADD R4.z, R3.w, (0x437F0000, 255.0f).z, 0.5f
+    4  x: MULADD R11.x, R2.x, (0x437F0000, 255.0f).x, 0.5f
        y: FLOOR R4.y, R4.y
-       z: MUL R12.z, R11.z, (0x3D800000, 0.0625f).y
-    8  x: MUL R5.x, R4.x, (0x3E800000, 0.25f).x
-       z: MUL R5.z, R4.y, (0x3D800000, 0.0625f).y
-    9  x: MUL R12.x, R11.y, (0x3E800000, 0.25f).x
+       z: MULADD R11.z, R2.z, (0x437F0000, 255.0f).y, 0.5f
+       w: MULADD R11.w, R2.w, (0x437F0000, 255.0f).z, 0.5f
+    5  x: FLOOR R4.x, R4.x
+       y: MULADD R11.y, R2.y, (0x437F0000, 255.0f).x, 0.5f
+       z: FLOOR R4.z, R4.z
+       w: FLOOR R11.w, R11.w
+    6  x: FLOOR R11.x, R11.x
+       z: MUL R5.z, R4.y, (0x3D800000, 0.0625f).x
+       w: MOV R10.w, R1.w
+    7  x: MUL R5.x, R4.x, (0x3E800000, 0.25f).x
+       y: FLOOR R11.y, R11.y
+       z: FLOOR R11.z, R11.z
+    8  x: MUL R14.x, R11.x, (0x3E800000, 0.25f).x
        z: FLOOR R5.z, R5.z
-   10  x: FLOOR R14.x, R14.x
-       z: FLOOR R12.z, R12.z
-   11  x: FLOOR R5.x, R5.x
-       w: MULADD R5.w, R5.z, (0xC1800000, -16.0f).x, R4.y
-   12  x: MUL R6.x, R4.z, (0x3C800000, 0.015625f).x
-       y: MUL R14.y, R14.x, 0.5f
-   13  x: FLOOR R12.x, R12.x
-       y: FLOOR R14.y, R14.y
-       w: MULADD R12.w, R12.z, (0xC1800000, -16.0f).x, R11.z
-   14  x: MUL R13.x, R11.w, (0x3C800000, 0.015625f).x
+    9  x: FLOOR R5.x, R5.x
+       z: MUL R12.z, R11.z, (0x3D800000, 0.0625f).x
+   10  x: MUL R6.x, R4.z, (0x3C800000, 0.015625f).x
        y: MULADD R5.y, R5.x, (0xC0800000, -4.0f).y, R4.x
-   15  x: FLOOR R6.x, R6.x
+   11  x: MUL R12.x, R11.y, (0x3E800000, 0.25f).x
+       w: MULADD R5.w, R5.z, (0xC1800000, -16.0f).y, R4.y
+   12  x: FLOOR R14.x, R14.x
+       z: FLOOR R12.z, R12.z
+   13  x: FLOOR R6.x, R6.x
        z: MULADD R6.z, R5.y, (0x41800000, 16.0f).x, R5.z
-   16  y: MULADD R12.y, R12.x, (0xC0800000, -4.0f).x, R11.y
-       w: MULADD R6.w, R5.w, (0x40800000, 4.0f).y, R6.x
-   17  x: FLOOR R13.x, R13.x
-       z: MULADD R13.z, R12.y, (0x41800000, 16.0f).x, R12.z
-   18  y: MULADD R6.y, R6.x, (0xC2800000, -64.0f).x, R4.z
-       z: ADD R9.z, R6.z, -R13.z
-       w: MULADD R13.w, R12.w, (0x40800000, 4.0f).y, R13.x
-   19  y: MULADD R13.y, R13.x, (0xC2800000, -64.0f).x, R11.w
+   14  x: MUL R13.x, R11.w, (0x3C800000, 0.015625f).x
+       y: MUL R14.y, R14.x, 0.5f
+       w: MULADD R12.w, R12.z, (0xC1800000, -16.0f).y, R11.z
+   15  x: FLOOR R12.x, R12.x
+       y: FLOOR R14.y, R14.y
+       z: MULADD R6.z, R6.z, C0.z, C0.w
+       w: MULADD R6.w, R5.w, (0x40800000, 4.0f).x, R6.x
+   16  y: MULADD R6.y, R6.x, (0xC2800000, -64.0f).x, R4.z
+       z: FLOOR R6.z, R6.z
+       w: MULADD R6.w, R6.w, C0.z, C0.w
+   17  y: MULADD R12.y, R12.x, (0xC0800000, -4.0f).x, R11.y
        z: MULADD R14.z, R14.y, (0xC0000000, -2.0f).y, R14.x
+       w: FLOOR R6.w, R6.w
+   18  x: FLOOR R13.x, R13.x
+       y: MULADD R6.y, R6.y, C0.z, C0.w
+   19  y: MULADD R13.y, R13.x, (0xC2800000, -64.0f).x, R11.w
+       z: MULADD R13.z, R12.y, (0x41800000, 16.0f).y, R12.z
+       w: MULADD R13.w, R12.w, (0x40800000, 4.0f).z, R13.x
    20  x: SETGE R8.x, R5.x, 0.5f
-       y: ADD R9.y, R6.w, -R13.w
+       y: FLOOR R6.y, R6.y
+       z: ADD R9.z, R6.z, -R13.z
    21  x: MUL R8.x, R8.x, R14.z
+       y: ADD R9.y, R6.w, -R13.w
    22  x: ADD R9.x, R6.y, -R13.y
        z: MULADD R9.z, R9.z, R8.x, R13.z
    23  x: MULADD R9.x, R9.x, R8.x, R13.y

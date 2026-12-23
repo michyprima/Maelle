@@ -47,6 +47,7 @@ struct CaptureOut {
     bool tiled = false;
     uint32_t *hiRes = nullptr; // Freed with freeHiRes3D, like source
     int shift = 0; // How many DS pixels across the high-res frame is read
+    uint16_t fade = 0; // The master brightness of the screen showing it, see Gpu::fadeLevel
     uint32_t *source = nullptr; // The frame engine A's output was in, or null if every pixel came from 3D
     int sourceHalf = 0; // Which half of the source frame has engine A's lines: 0 for the top
 };
@@ -69,6 +70,7 @@ public:
     uint32_t lastFrameId = 0; // The number of the frame getFrame last gave
     bool acceptsTiled3D = false; // Only the GX2 frontend consumes tiled frames
     bool lastHiResTiled = false;
+    uint16_t lastFade3D = 0; // The master brightness the last frame's high-res 3D is shown with, see fadeLevel
     bool lastHiResOnGpu = false; // The last high-res frame is ready for texture sampling without a CPU flush
     bool frontendGhosting = false; // Whether the caller averages frames itself for ghosting, so getFrame doesn't
     int frontendUpscale = -1; // Whether getFrame upscales frames, or -1 to do it with high-res 3D
@@ -76,6 +78,20 @@ public:
     static constexpr int maxHiResPixels = 256 * 192 * 4 * 4;
     static uint32_t *nativeImage(uint32_t *frame) { return frame + maxHiResPixels; }
     uint32_t *newHiRes3D();
+
+    static uint8_t fadeLevel(uint8_t level, uint16_t fade) {
+        // Apply master brightness to a 6-bit color level, as its mode in the top 2 bits and a factor from 1 to 16, or 0
+        // for none
+        int factor = fade & 0x1F;
+        return (fade & BIT(14)) ? (level + (63 - level) * factor / 16) : (level - level * factor / 16);
+    }
+
+    static uint32_t fadeColor(uint32_t color, uint16_t fade) {
+        // Apply master brightness to a packed color, dropping its other bits
+        return (fadeLevel((color >> 12) & 0x3F, fade) << 12) | (fadeLevel((color >> 6) & 0x3F, fade) << 6) |
+            fadeLevel(color & 0x3F, fade);
+    }
+
     static void freeHiRes3D(uint32_t *buffer);
     static size_t pooledFrameBytes(int &count); // Freed framebuffers kept for reuse, for the About screen
     static uint32_t *shareHiRes3D(uint32_t *buffer);
@@ -132,6 +148,7 @@ private:
         bool hiResOnGpu = false;
         bool tiled = false;
         int screens3D = 0; // The screens engine A's lines went to, so the high-res 3D goes over them: bit 0 for the top
+        uint16_t fade3D = 0; // Engine A's master brightness, which the 3D pixels have but the high-res 3D frame doesn't
         int shift3D = 0; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
         CaptureOut captured; // The high-res 3D of a capture the other screen shows, on pixels with bit 27
         uint32_t id = 0; // The frame's number
