@@ -314,13 +314,15 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
             memset(blendLines, 0, sizeof(blendLines));
             frameBlends = false;
         }
+        frameUnders = false;
         if (frameCaptures) {
             for (CaptureLine &entry : captureLines)
                 entry.used = false;
             frameCaptures = false;
         }
     }
-    markBlends = (engine == 0 && blend == frameBlend && fade == frameFade && core->gpu3DRenderer.getScale() > 1);
+    markPlane = (engine == 0 && fade == frameFade && core->gpu3DRenderer.getScale() > 1);
+    markBlends = markPlane && blend == frameBlend;
     lineBright = bright;
 
     // Build the layers unless nothing would see them, when the display shows something else and engine A's
@@ -397,7 +399,7 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
     // Apply master brightness (DS-only, 18-bit), through a table of what each 6-bit level becomes
     // Pixels showing 3D or a captured 3D frame stay marked, and the high-res 3D drawn over them is faded the same way; that
     // takes one brightness for the whole frame, so on lines with another one they're shown at the DS's resolution instead
-    uint32_t marks = (fade == frameFade) ? (BIT(26) | BIT(27) | BIT(28) | BIT(29)) : 0;
+    uint32_t marks = (fade == frameFade) ? (BIT(24) | BIT(26) | BIT(27) | BIT(28) | BIT(29)) : 0;
     uint32_t *pixel = &framebuffer[line * 256];
     if (fade) {
         uint8_t levels[64];
@@ -417,10 +419,13 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
 void Gpu2D::drawLayers(int line) {
     EP_START_EMU(clear);
     nativeLine3D = false;
-    // Clear layers with the backdrop (first palette index)
+    // Clear layers with the backdrop (first palette index), 8 pixels at a time
     uint32_t backdrop = U8TO16(palette, 0) & ~BIT(15);
+    for (int i = 0; i < 256; i += 8) {
+        uint32_t *dst = &layers[0][i];
+        dst[0] = dst[1] = dst[2] = dst[3] = dst[4] = dst[5] = dst[6] = dst[7] = backdrop;
+    }
     // The second layer is only needed if blending can read it
-    for (int i = 0; i < 256; i++) layers[0][i] = backdrop;
     if (bldCnt & 0x3F00) memcpy(layers[1], layers[0], sizeof(layers[0]));
     memset(priorities, 4, sizeof(priorities));
     memset(blendBits, 5, sizeof(blendBits));
@@ -515,6 +520,11 @@ void Gpu2D::drawLayers(int line) {
     // goes in the line's row of blendPlane; a line whose 3D is scrolled unlike the frame's shows 3D at the DS's resolution
     // A 2D pixel showing a capture's 3D keeps its bit 29, so the capture's high-res frame can be blended instead of it
     uint32_t *blendRow = (markBlends && !nativeLine3D && blendPlane) ? &blendPlane[line * 256] : nullptr;
+    // Pixels that alpha blend 3D over 2D by the 3D's alpha get bit 24 and their 2D pixel goes in the same row, so the
+    // high-res 3D can be blended over it by its own alpha; that doesn't take the frame's blend factors, but needs a second
+    // target and the 3D layer
+    uint32_t *overRow = (markPlane && !nativeLine3D && blendPlane && (bldCnt & 0x3F00) && (dispCnt & 0x108) == 0x108) ?
+        &blendPlane[line * 256] : nullptr;
 
     // On a frame whose high-res 3D is faded by BLDCNT's brightness, a line where every 3D pixel gets that brightness, with
     // no window, no second target 3D could blend with and no capture shown through a background, keeps the 3D pixels'
@@ -523,27 +533,30 @@ void Gpu2D::drawLayers(int line) {
         captureLines[line].used);
     bool keep3D = markBright && !unmark;
 
-    // Blend the layers to form the final image, with the code keeping 3D pixels' marks through brightness only where
-    // that's needed, so other lines run without it
+    // Blend the layers to form the final image, with the code keeping 3D pixels' marks through brightness or marking 3D
+    // blended over 2D only where that's needed, so other lines run without it; keeping marks needs no second target
     if (keep3D)
-        blendLayers<true>(blendRow);
+        blendLayers<true, false>(blendRow, nullptr);
+    else if (overRow)
+        blendLayers<false, true>(blendRow, overRow);
     else
-        blendLayers<false>(blendRow);
+        blendLayers<false, false>(blendRow, nullptr);
 
     // Those lines' marked pixels would be faded by it too, so they show at the DS's resolution instead
     if (unmark) {
         for (int i = 0; i < 256; i++) {
             uint32_t pixel = layers[0][i];
-            layers[0][i] = (pixel & BIT(26)) ? (pixel & 0x3FFFF) : (pixel & ~(BIT(28) | BIT(29)));
+            layers[0][i] = (pixel & BIT(26)) ? (pixel & 0x3FFFF) : (pixel & ~(BIT(24) | BIT(28) | BIT(29)));
         }
     }
 
     EP_ADD_EMU(EP_2D_BLEND, blend);
 }
 
-template <bool keep3D> void Gpu2D::blendLayers(uint32_t *blendRow) {
+template <bool keep3D, bool under3D> void Gpu2D::blendLayers(uint32_t *blendRow, uint32_t *overRow) {
     // Blend engine A's or B's layers into the line's final 18-bit colors, see drawLayers; with keep3D, 3D pixels keep
-    // their alpha and mark through brightness, through a mask that 2D pixels have none of the bits of here
+    // their alpha and mark through brightness, through a mask that 2D pixels have none of the bits of here, and with
+    // under3D, those blended over 2D by their alpha are marked with bit 24, with their 2D pixel in overRow
     const uint32_t keepMask = keep3D ? (0xFC0000 | BIT(26)) : 0;
     for (int mode = (bldCnt >> 6) & 0x3, i = 0; i < 256; i++) {
         // Check if blending can/should be performed
@@ -558,6 +571,16 @@ template <bool keep3D> void Gpu2D::blendLayers(uint32_t *blendRow) {
                 uint8_t r = std::min((((layers[0][i] >> 0) & 0x3F) * eva + ((blend >> 0) & 0x3F) * evb) / 64, 63U);
                 uint8_t g = std::min((((layers[0][i] >> 6) & 0x3F) * eva + ((blend >> 6) & 0x3F) * evb) / 64, 63U);
                 uint8_t b = std::min((((layers[0][i] >> 12) & 0x3F) * eva + ((blend >> 12) & 0x3F) * evb) / 64, 63U);
+                if (under3D) {
+                    // Claim the row's cache blocks at its first marked pixel, as below
+                    if (!lineBlends)
+                        for (int j = 0; j < 256; j += 8)
+                            claimBlock(&overRow[j]);
+                    overRow[i] = blend & 0x3FFFF;
+                    layers[0][i] = BIT(24) | (b << 12) | (g << 6) | r;
+                    lineBlends = frameUnders = true;
+                    continue;
+                }
                 layers[0][i] = (b << 12) | (g << 6) | r;
                 continue;
             }

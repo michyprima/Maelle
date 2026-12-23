@@ -113,6 +113,7 @@ public:
     bool brightens3D() { return markBright; }
     uint16_t getFrameBlend() { return frameBlend; }
     bool hasFrameBlends() { return frameBlends; }
+    bool hasFrameUnders() { return frameUnders; }
     bool hasBlendLine(int line) { return blendLines[line]; }
     void setBlendPlane(uint32_t *plane) { blendPlane = plane; }
     uint32_t *getBlendPlane() { return blendPlane; }
@@ -202,9 +203,11 @@ private:
     // and the 2D pixel goes in a plane of its own, so the frontend can blend it over the high-res 3D instead; that takes
     // one pair of blend factors for the whole frame, so lines with others are left at the DS's resolution
     bool markBlends = false; // Whether the line being drawn marks such pixels
+    bool markPlane = false; // Whether it can mark pixels with a 2D pixel in the plane at all, with any blend factors
     bool lineBlends = false; // Whether it has any yet
     uint16_t frameBlend = 0; // The frame's first line's blend factors, EVA in the low byte and EVB in the high one
     bool frameBlends = false; // Whether any line of the frame has marked pixels
+    bool frameUnders = false; // Whether any of them blended 3D over 2D, with bit 24
     bool blendLines[192] = {}; // The lines that have them, whose 2D pixels are in blendPlane
     uint32_t *blendPlane = nullptr; // Where the 2D pixels of each line go, as packed colors, or null for none
 
@@ -239,7 +242,7 @@ private:
     static uint32_t rgb5ToRgb6(uint32_t color);
 
     void drawLayers(int line);
-    template <bool keep3D> void blendLayers(uint32_t *blendRow);
+    template <bool keep3D, bool under3D> NO_INLINE void blendLayers(uint32_t *blendRow, uint32_t *overRow);
     void skipLayers();
     void calcWinMasks(int line, int width);
     void drawBgPixel(int bg, int line, int x, uint32_t pixel);

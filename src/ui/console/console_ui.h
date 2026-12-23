@@ -122,6 +122,7 @@ public:
     static inline uint16_t hiResFade = 0; // The master brightness it's shown with, see Gpu::fadeLevel
     static inline uint32_t *hiResBlendData = nullptr; // The 2D pixels blended over it, see Gpu::takeBlendPlane
     static inline uint16_t hiResBlend = 0; // Their blend factors, see Gpu::lastBlend3D
+    static inline bool hiResUnder = false; // Whether it has pixels that blended 3D over 2D, see Gpu::lastUnder3D
     static inline void *blendTextures[2] = {}; // Textures of each screen's half of them, or null for a screen without
     static int hiResShift; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
     static CaptureOut captureData; // The high-res 3D frame of a capture the other screen shows, taken from the core

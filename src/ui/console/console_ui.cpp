@@ -749,6 +749,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             Gpu::freeHiRes3D(hiResBlendData);
             hiResBlendData = blendPlane;
             hiResBlend = core->gpu.lastBlend3D;
+            hiResUnder = core->gpu.lastUnder3D;
             uint32_t *lastHiRes = hiResData;
             Gpu::freeHiRes3D(hiResData);
             Gpu::freeHiRes3D(captureData.hiRes);

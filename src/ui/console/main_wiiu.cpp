@@ -83,6 +83,7 @@ extern const uint8_t shader_wiiu_gsh[];
 extern const uint8_t screen_wiiu_gsh[];
 extern const uint8_t screen_packed_wiiu_gsh[], screen_tiled_wiiu_gsh[];
 extern const uint8_t screen_packed_alpha_wiiu_gsh[], screen_tiled_alpha_wiiu_gsh[];
+extern const uint8_t screen_packed_alpha_under_wiiu_gsh[], screen_tiled_alpha_under_wiiu_gsh[];
 extern const uint8_t screen_capture_wiiu_gsh[];
 extern const uint8_t screen_merge_wiiu_gsh[], screen_mark_wiiu_gsh[], screen_top_wiiu_gsh[];
 extern const uint8_t screen_merge_t2p_wiiu_gsh[], screen_merge_p2t_wiiu_gsh[];
@@ -123,6 +124,9 @@ WHBGfxShaderGroup packedGroup; // The same from the core's packed native frames,
 WHBGfxShaderGroup captureGroup; // The same for a screen showing a captured 3D frame, with high-res 3D where it was 3D
 WHBGfxShaderGroup packedAlphaGroup, tiledAlphaGroup; // The packed and tiled ones that also blend 2D over high-res 3D
 bool packedAlphaReady = false, tiledAlphaReady = false;
+// The same that also blend high-res 3D over 2D by its alpha, for frames that have pixels doing that, which cost more
+WHBGfxShaderGroup packedUnderGroup, tiledUnderGroup;
+bool packedUnderReady = false, tiledUnderReady = false;
 WHBGfxShaderGroup mergeGroup; // Puts a capture engine A shows through an affine background into a copy of the high-res 3D
 WHBGfxShaderGroup markGroup; // Marks that screen's pixels showing it as 3D, so the screen shaders read that copy there
 WHBGfxShaderGroup topGroup; // Puts it into a high-res copy of the blend plane, where it's blended over the high-res 3D
@@ -1039,8 +1043,11 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
         bool tiled = (hasHiRes && hiResTiled) || (captureShader && captureData.tiled);
         // A frame whose engine A blended 2D pixels over 3D has shaders of their own, which blend them over the high-res 3D
         bool alpha = packed && hasHiRes && blendTexture && (tiled ? tiledAlphaReady : packedAlphaReady);
-        WHBGfxShaderGroup &screenShaders = affineShaders ? *affineShaders : tiled ? (alpha ? tiledAlphaGroup : tiledGroup) :
-            captureShader ? captureGroup : alpha ? packedAlphaGroup : shaders;
+        // A frame with 3D blended over 2D has the shaders that do that too, or shows it at the DS's resolution without them
+        bool under = alpha && hiResUnder && (tiled ? tiledUnderReady : packedUnderReady);
+        WHBGfxShaderGroup &screenShaders = affineShaders ? *affineShaders :
+            tiled ? (under ? tiledUnderGroup : alpha ? tiledAlphaGroup : tiledGroup) :
+            captureShader ? captureGroup : under ? packedUnderGroup : alpha ? packedAlphaGroup : shaders;
         GX2SetFetchShader(&screenShaders.fetchShader);
         GX2SetVertexShader(screenShaders.vertexShader);
         GX2SetPixelShader(screenShaders.pixelShader);
@@ -1354,6 +1361,8 @@ static void shaderTiming(FILE *file) {
             { "packed", &packedGroup, true, false, false }, { "packed alpha", &packedAlphaGroup, packedAlphaReady, false, true },
             { "tiled", &tiledGroup, ConsoleUI::tiledReady && tiledFits, true, false },
             { "tiled alpha", &tiledAlphaGroup, tiledAlphaReady && tiledFits, true, true },
+            { "packed alpha under", &packedUnderGroup, packedUnderReady, false, true },
+            { "tiled alpha under", &tiledUnderGroup, tiledUnderReady && tiledFits, true, true },
             { "capture merge", &mergeGroup, mergeReady && tiledFits, true, false, true },
             { "capture blend plane", &topGroup, topReady && tiledFits, false, false, true, true },
             // The screens that do those passes' work themselves, with an RGBA8 capture: Black 2's door transitions use
@@ -1664,17 +1673,19 @@ static void shaderTest() {
 
     // Then the shaders for frames with 2D blended over 3D, packed and tiled, with some pairs of blend factors and fades:
     // the high-res color under test is the pixel's index; most pixels blend a 2D pixel over it, some of them where the
-    // high-res pixel has no alpha, others show 3D or 2D as in the tests above
+    // high-res pixel has no alpha, others show 3D or 2D as in the tests above; then the same through the shaders for frames
+    // that also blend 3D over 2D, where some pixels blend the high-res 3D over a 2D pixel by its alpha, which shows the 2D
+    // pixel where it has none
     uint32_t *plane = (uint32_t*)MEMAllocFromDefaultHeapEx(size * size * 4, 0x1000);
     const uint16_t blends[] = { 0x0010, 0x1000, 0x0808, 0x0D03, 0x1010, 0x090C, 0x0B05, 0x0F01 };
     const uint16_t blendFades[] = { 0, 0x4008, 0x8005, 0x4010, 0x8010, 0x400D, 0, 0x8001 };
-    for (int test = 0; plane && test < 16; test++) {
-        bool tiled = test >= 8;
+    for (int test = 0; plane && test < 32; test++) {
+        bool tiled = test % 16 >= 8, under = test >= 16;
         uint16_t blend = blends[test % 8], fade = blendFades[test % 8];
-        if (!(tiled ? tiledAlphaReady : packedAlphaReady)) {
-            fprintf(file, "%s alpha shader failed to load\n", tiled ? "Tiled" : "Packed");
+        if (!(under ? (tiled ? tiledUnderReady : packedUnderReady) : (tiled ? tiledAlphaReady : packedAlphaReady))) {
+            fprintf(file, "%s %s shader failed to load\n", tiled ? "Tiled" : "Packed", under ? "alpha under" : "alpha");
             failed++;
-            test = tiled ? 16 : 7;
+            test = test / 8 * 8 + 7;
             continue;
         }
         for (uint32_t i = 0; i < size * size; i++) {
@@ -1682,7 +1693,8 @@ static void shaderTest() {
             int kind = (i + test) % 4;
             uint32_t mark = (kind == 3) ? BIT(26) : BIT(28);
             if ((testHash(i + 0x55555) & 7) == 0) mark = 0; // A 2D pixel
-            native[i] = (other & 0x3FFFF) | mark | (junk & 0xEBFC0000);
+            if (under && (testHash(i + 0x55555) & 7) >= 5) mark = BIT(24); // 3D blended over a 2D pixel
+            native[i] = (other & 0x3FFFF) | mark | (junk & 0xEAFC0000);
             uint32_t alpha = (kind == 2) ? 0 : (1 + i % 63);
             hiRes[i] = i | (alpha << 18) | (junk & 0xFF000000);
             plane[i] = top;
@@ -1702,7 +1714,7 @@ static void shaderTest() {
             failed++;
             break;
         }
-        WHBGfxShaderGroup &shaders = tiled ? tiledAlphaGroup : packedAlphaGroup;
+        WHBGfxShaderGroup &shaders = under ? (tiled ? tiledUnderGroup : packedUnderGroup) : (tiled ? tiledAlphaGroup : packedAlphaGroup);
         gx2Mutex.lock();
         GX2SetContextState(composeState);
         GX2SetViewport(0, 0, size, size, 0, 1);
@@ -1744,7 +1756,8 @@ static void shaderTest() {
                 uint32_t got = ((uint32_t*)target.surface.image)[y * target.surface.pitch + x];
                 uint32_t n = native[i], c = n & 0x3FFFF;
                 bool has = (i + test) % 4 != 2;
-                if ((n & BIT(28)) && has) c = Gpu::fadeColor(Gpu::blendColor(plane[i], i, blend), fade);
+                if (n & BIT(24)) c = Gpu::fadeColor(Gpu::blend3DColor(i | (has ? (1 + i % 63) << 18 : 0), plane[i]), fade);
+                else if ((n & BIT(28)) && has) c = Gpu::fadeColor(Gpu::blendColor(plane[i], i, blend), fade);
                 else if ((n & BIT(26)) && has) c = Gpu::fadeColor(i, fade);
                 uint32_t want = (((c >> 0) & 0x3F) * 255 / 63) << 24 | (((c >> 6) & 0x3F) * 255 / 63) << 16 |
                     (((c >> 12) & 0x3F) * 255 / 63) << 8 | 0xFF;
@@ -1754,8 +1767,8 @@ static void shaderTest() {
                         "%08X\n", blend, fade, x, y, native[i], hiRes[i], plane[i], got, want);
             }
         }
-        fprintf(file, "%sBlend %04X, fade %04X: %u of %u pixels wrong\n", tiled ? "Tiled RGBA8: " : "", blend, fade, wrong,
-            size * size);
+        fprintf(file, "%s%sBlend %04X, fade %04X: %u of %u pixels wrong\n", under ? "3D over 2D too: " : "",
+            tiled ? "Tiled RGBA8: " : "", blend, fade, wrong, size * size);
         if (wrong) failed++;
     }
     if (plane) MEMFreeToDefaultHeap(plane);
@@ -2926,14 +2939,18 @@ int runUi(int, void *) {
         WHBGfxInitShaderAttribute(&tiledGroup, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
         ConsoleUI::tiledReady = WHBGfxInitFetchShader(&tiledGroup);
     }
-    for (auto shader : { std::make_pair(&packedAlphaGroup, screen_packed_alpha_wiiu_gsh),
-            std::make_pair(&tiledAlphaGroup, screen_tiled_alpha_wiiu_gsh) }) {
-        // Without them, 2D blended over 3D is shown at the DS's resolution, as it is in other frames
-        if (!WHBGfxLoadGFDShaderGroup(shader.first, 0, shader.second)) continue;
-        WHBGfxInitShaderAttribute(shader.first, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
-        WHBGfxInitShaderAttribute(shader.first, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
-        WHBGfxInitShaderAttribute(shader.first, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
-        (shader.first == &packedAlphaGroup ? packedAlphaReady : tiledAlphaReady) = WHBGfxInitFetchShader(shader.first);
+    struct { WHBGfxShaderGroup *group; const uint8_t *gsh; bool *ready; } blended[] = {
+        { &packedAlphaGroup, screen_packed_alpha_wiiu_gsh, &packedAlphaReady },
+        { &tiledAlphaGroup, screen_tiled_alpha_wiiu_gsh, &tiledAlphaReady },
+        { &packedUnderGroup, screen_packed_alpha_under_wiiu_gsh, &packedUnderReady },
+        { &tiledUnderGroup, screen_tiled_alpha_under_wiiu_gsh, &tiledUnderReady } };
+    for (auto &shader : blended) {
+        // Without them, 2D blended over 3D, or 3D over 2D, is shown at the DS's resolution, as it is in other frames
+        if (!WHBGfxLoadGFDShaderGroup(shader.group, 0, shader.gsh)) continue;
+        WHBGfxInitShaderAttribute(shader.group, "position", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+        WHBGfxInitShaderAttribute(shader.group, "tex_coords", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+        WHBGfxInitShaderAttribute(shader.group, "vtx_color", 2, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
+        *shader.ready = WHBGfxInitFetchShader(shader.group);
     }
     // Without them, a capture engine A shows through an affine background is shown at the DS's resolution, and without
     // the top one, where it's blended over 3D

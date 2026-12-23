@@ -201,8 +201,10 @@ def generate(live, alpha, capture):
     top = alpha and capture == 'tiled'
     pre = trimmed(live, alpha, capture, blend)
     check(pre)
-    body = alu(base)
-    check(body)
+    # The screen shader's ALU clauses after the first, which works out where the high-res frame is read
+    count = len(re.findall(r'\n\d\d ALU: ADDR\(\d+\) CNT\(\d+\)\n', open(D + base + '.psh').read()))
+    bodies = [alu(base, i) for i in range(2, count + 1)]
+    for body in bodies: check(body)
 
     src = open(D + base + '.psh').read()
     head = src.split('\n00 ALU')[0].split('\n')
@@ -217,7 +219,7 @@ def generate(live, alpha, capture):
     for i, n in enumerate(samplers):
         sv += ['; $SAMPLER_VARS[%d].name = "%s"' % (i, n), '; $SAMPLER_VARS[%d].type = "sampler2D"' % i,
                '; $SAMPLER_VARS[%d].location = %d' % (i, i)]
-    p, b = slots(pre), slots(body)
+    p, b = slots(pre), sum(slots(body) for body in bodies)
     tex = -(-(34 + p + b) // 16) * 16
     samples = ['    1  SAMPLE R2, R0.xy00, t0, s0', '    2  SAMPLE R3, R7.xy00, t1, s1', '    3  SAMPLE R4, R1.xy00, t2, s2']
     if alpha: samples.append('    4  SAMPLE %s, R0.xy00, t3, s3' % blend)
@@ -232,15 +234,18 @@ def generate(live, alpha, capture):
                 ', converted to its format' if not same else '',
                 ' where it has both and the capture\'s pixel has alpha, its color goes into the blend plane in %s,' % blend
                 if top else '', ', and in R15, the source, which for live 3D is the screen' if live == 'tiled' else ''),
-            '; it is for other screens. The second is %s, unchanged; see its comments.' % (base + '.psh')]
+            '; it is for other screens. The rest is %s\'s, unchanged; see its comments.' % (base + '.psh')]
     import textwrap
     text = ' '.join(l[2:] for l in desc[1:])
     desc = [''] + ['; ' + l for l in textwrap.wrap(text, 118)]
     alu0 = ['00 ALU: ADDR(32) CNT(2)', '    0  x: ADD R7.x, R0.x, C0.x', '       y: MOV R7.y, R0.y']
     lines = sv + out + desc + alu0 + ['01 TEX: ADDR(%d) CNT(%d) VALID_PIX' % (tex, len(samples))] + samples
     lines += ['02 ALU: ADDR(34) CNT(%d)' % p] + fmt(pre, len(samples) + 1)
-    lines += ['03 ALU: ADDR(%d) CNT(%d)' % (34 + p, b)] + fmt(body, len(samples) + 1 + len(pre))
-    lines += ['04 EXP_DONE: PIX0, R10', 'END_OF_PROGRAM', '']
+    addr, num = 34 + p, len(samples) + 1 + len(pre)
+    for n, body in enumerate(bodies):
+        lines += ['%02d ALU: ADDR(%d) CNT(%d)' % (3 + n, addr, slots(body))] + fmt(body, num)
+        addr += slots(body); num += len(body)
+    lines += ['%02d EXP_DONE: PIX0, R10' % (3 + len(bodies)), 'END_OF_PROGRAM', '']
     open(D + name + '.psh', 'w').write('\n'.join(lines))
     return name
 

@@ -381,6 +381,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
     lastHiResTiled = buffers.tiled;
     lastFade3D = buffers.fade3D;
     lastBlend3D = buffers.blend3D;
+    lastUnder3D = buffers.under3D;
     freeFramebuffer(blendPlane); // The last frame's, if the caller didn't take it
     blendPlane = nullptr;
 
@@ -501,12 +502,15 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                     bool capture = !(value & BIT(26)) && (value & BIT(27)) && cap.hiRes &&
                         (!cap.source || (cap.source[cap.sourceHalf * 256 * 192 + row + x] & BIT(26)));
                     int src = x + (capture ? cap.shift : buffers.shift3D);
-                    // A pixel that blended 2D over 3D blends its 2D pixel over the high-res 3D instead
+                    // A pixel that blended 2D over 3D blends its 2D pixel over the high-res 3D instead, and one that blended 3D
+                    // over 2D blends the high-res 3D over its 2D pixel by each high-res pixel's alpha, or shows the 2D
+                    // pixel where there's no 3D
                     bool blend = (value & BIT(28)) && buffers.blend;
-                    uint32_t top = blend ? buffers.blend[y * 256 + x] : 0;
+                    bool under = (value & BIT(24)) && buffers.blend;
+                    uint32_t top = (blend || under) ? buffers.blend[y * 256 + x] : 0;
                     // Its 2D pixel may show a capture's 3D, read as above
                     bool blendCapture = blend && affineLine && (value & BIT(29));
-                    const uint32_t *pixels = capture ? cap.hiRes : (value & BIT(26)) || blend ? buffers.hiRes3D : nullptr;
+                    const uint32_t *pixels = capture ? cap.hiRes : (value & BIT(26)) || blend || under ? buffers.hiRes3D : nullptr;
                     uint16_t fade = capture ? cap.fade : buffers.fade3D;
                     if (src < 0 || src >= 256) pixels = nullptr;
                     if (pixels) pixels += row * scale * scale + src * scale;
@@ -521,6 +525,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                                 if (captured & 0xFC0000) over = captured & 0x3FFFF;
                             }
                             if (blend && (sample & 0xFC0000)) sample = blendColor(over, sample, buffers.blend3D) | 0xFC0000;
+                            if (under && pixels) sample = blend3DColor(sample, top) | 0xFC0000;
                             dst[i] = rgb6ToRgb8(!(sample & 0xFC0000) ? value : fade ? fadeColor(sample, fade) : sample);
                         }
                     }
@@ -978,6 +983,7 @@ void Gpu::scanline355() {
                     }
                     buffers.blend = drawBlend;
                     buffers.blend3D = engineA->getFrameBlend();
+                    buffers.under3D = engineA->hasFrameUnders();
                     drawBlend = nullptr;
                 }
                 HB_ADD_US(HB_EMU_HIRES_US, hbHiRes);

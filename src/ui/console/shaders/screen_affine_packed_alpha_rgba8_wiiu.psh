@@ -32,7 +32,7 @@
 ; sampled into R4 (RGBA8). The first ALU clause does what the passes it replaces would have left in their textures for
 ; this pixel: where the screen has bit 29 and not 28, the capture goes into the live high-res 3D in R3, converted to its
 ; format, where it has both and the capture's pixel has alpha, its color goes into the blend plane in R15, and those
-; pixels get bit 26 in R2; then R1 is set to the 1 it is for other screens. The second is screen_packed_alpha_wiiu.psh,
+; pixels get bit 26 in R2; then R1 is set to the 1 it is for other screens. The rest is screen_packed_alpha_wiiu.psh's,
 ; unchanged; see its comments.
 00 ALU: ADDR(32) CNT(2)
     0  x: ADD R7.x, R0.x, C0.x

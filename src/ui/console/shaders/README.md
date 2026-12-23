@@ -46,6 +46,15 @@ These are the rules Mesa's r600 driver follows with every bank swizzle left as t
 gave the same frames as their unpacked versions on the console in Spirit Tracks, Pokemon Black and Pokemon Black 2,
 which `./build-wiiu-debug.sh gpucrc` checks.
 
+## Blended screens
+
+Frames whose engine A blended 2D over 3D (bit 28) use `screen_packed_alpha` or `screen_tiled_alpha` instead of the
+plain screen shaders, blending the 2D pixel in the blend plane over the high-res 3D. Frames that also blended 3D over 2D
+by its alpha (bit 24) use `screen_packed_alpha_under` or `screen_tiled_alpha_under`, which blend the high-res 3D over the
+2D pixel by each high-res pixel's own alpha too; they cost the GPU about 14% more, so they're only used for those frames.
+`gen_alpha.py` writes the `_under` ones from the plain screen shaders, scheduling them by the rules above, and
+`check_alpha.py` simulates all four against the CPU's colors.
+
 ## Capture screens
 
 A screen whose engine A shows a display capture through an affine background, like Pokemon Black 2's door transitions,

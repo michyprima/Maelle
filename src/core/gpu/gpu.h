@@ -86,6 +86,7 @@ public:
     std::atomic<uint32_t> walkFrame{~0u}; // Frames since the last state load, which walk builds hold Up through
 #endif
     uint16_t lastBlend3D = 0; // The blend factors of its pixels with bit 28, EVA in the low byte and EVB in the high one
+    bool lastUnder3D = false; // Whether it has pixels with bit 24, which blended 3D over 2D
     bool lastHiResOnGpu = false; // The last high-res frame is ready for texture sampling without a CPU flush
     bool frontendGhosting = false; // Whether the caller averages frames itself for ghosting, so getFrame doesn't
     int frontendUpscale = -1; // Whether getFrame upscales frames, or -1 to do it with high-res 3D
@@ -106,6 +107,16 @@ public:
         uint32_t eva = factors & 0xFF, evb = factors >> 8, color = 0;
         for (int shift = 0; shift < 18; shift += 6)
             color |= std::min((((top >> shift) & 0x3F) * eva + ((below >> shift) & 0x3F) * evb) / 16, 63U) << shift;
+        return color;
+    }
+
+    static uint32_t blend3DColor(uint32_t color3D, uint32_t below) {
+        // Alpha blend a packed 3D color over a packed 2D one by the 3D color's alpha, as the 2D engine blends 3D pixels,
+        // or give the 2D color where the 3D color has no alpha, as there's no 3D pixel there
+        if (!(color3D & 0xFC0000)) return below;
+        uint32_t eva = ((color3D >> 18) & 0x3F) + 1, evb = 64 - eva, color = 0;
+        for (int shift = 0; shift < 18; shift += 6)
+            color |= std::min((((color3D >> shift) & 0x3F) * eva + ((below >> shift) & 0x3F) * evb) / 64, 63U) << shift;
         return color;
     }
 
@@ -193,6 +204,7 @@ private:
         uint16_t fade3D = 0; // Engine A's master brightness, which the 3D pixels have but the high-res 3D frame doesn't
         uint32_t *blend = nullptr; // The 2D pixels engine A blended over 3D on pixels with bit 28, laid out like the frame
         uint16_t blend3D = 0; // Their blend factors, see lastBlend3D
+        bool under3D = false; // Whether it has pixels with bit 24, whose 2D pixels are in it too
         int shift3D = 0; // How many DS pixels across the high-res 3D frame is read, for a scrolled 3D layer
         CaptureOut captured; // The high-res 3D of a capture the other screen shows, on pixels with bit 27
         uint32_t id = 0; // The frame's number

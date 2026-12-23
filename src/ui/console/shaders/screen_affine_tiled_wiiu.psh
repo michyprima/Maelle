@@ -24,7 +24,7 @@
 ; sampled into R4 (RGBA8). The first ALU clause does what the passes it replaces would have left in their textures for
 ; this pixel: where the screen has bit 29 and not 28, the capture goes into the live high-res 3D in R3, and those pixels
 ; get bit 26 in R2, and in R15, the source, which for live 3D is the screen; then R1 is set to the 1 it is for other
-; screens. The second is screen_tiled_wiiu.psh, unchanged; see its comments.
+; screens. The rest is screen_tiled_wiiu.psh's, unchanged; see its comments.
 00 ALU: ADDR(32) CNT(2)
     0  x: ADD R7.x, R0.x, C0.x
        y: MOV R7.y, R0.y
