@@ -412,7 +412,7 @@ int HleBios::swiRegRamReset(uint32_t **registers) {
     return 3;
 }
 
-int HleBios::swiSoftReset(uint32_t **registers) {
+int HleBios::swiSoftReset(uint32_t **) {
     // The GBA's: clear the top 0x200 bytes of the stack area, then restart in ARM system mode at the cartridge, or at
     // on-board WRAM if the byte at 0x3007FFA is set
     bool ram = core->memory.read<uint8_t>(1, 0x3007FFA);
