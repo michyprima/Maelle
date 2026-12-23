@@ -1400,6 +1400,20 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     auto translucentPolygon = [](const _Polygon &p) {
         return (p.alpha && p.alpha < 0x3F) || p.textureFmt == 1 || p.textureFmt == 6;
     };
+    // A translucent texel can expose the inside of a different polygon under its own outline, or write
+    // depth over that polygon's edge. Keep outline ownership with the solid ID in those frames. Adding
+    // 256 leaves the low flags and fractional coverage intact for crack filling, fog and anti-aliasing.
+    bool mixedEdges = false, translucentDepth = false;
+    for (int i = 0; gpuEdges && i < polygonCount; i++) {
+        const _Polygon &p = polygons[i];
+        if (!translucentPolygon(p)) continue;
+        if (p.transNewDepth) {
+            mixedEdges = translucentDepth = true;
+            break;
+        }
+        if (p.alpha == 0x3F && p.mode != 3) mixedEdges = true;
+    }
+    attribEncode[5] = mixedEdges ? 256.0f : 0.0f;
     // With MAX alpha blending over a transparent clear, full alpha identifies solid pixels.
     // Only use this for ordinary modulated or untextured draws. Wireframes with indexed alpha
     // aren't split into two draws and can leave full alpha without setting the solid flag.
@@ -2257,6 +2271,8 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             draw.solid = !translucent;
             draw.stencil = translucent ? (0x40 | polygon->id) : polygon->id;
             draw.split = translucent && polygon->alpha == 0x3F;
+            // A split draw writes the solid ID and distances only where the texture is opaque.
+            bool distances = (dsAntiAlias && draw.solid) || (mixedEdges && (draw.solid || draw.split));
             draw.alphaKinds = draw.texture ? lastAlphaKinds : UNKNOWN_ALPHA;
             draw.noFog = translucent && !polygon->fog;
 
@@ -2359,8 +2375,9 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                     }
                 }
 
-                // With anti-aliasing like the DS, rows can take 3 quads, for the edge pixels on each side and the middle
-                int rows = bottom - top + 1, quads = (dsAntiAlias && !translucent) ? 3 : 1;
+                // Edge marking and DS anti-aliasing can take separate quads for both ends and the middle.
+                int rows = bottom - top + 1;
+                int quads = distances ? 3 : 1;
 #ifdef GPU_NO_STRIPS
                 // Debug builds can leave this out, to compare how long frames take without it
                 strips = false;
@@ -2435,12 +2452,10 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             };
 
             // Add the polygon as a fan of triangles
-            // For anti-aliasing, each vertex also gets its distance to each of the triangle's edges that are edges of
+            // For edge marking and anti-aliasing, each vertex gets its distance to each of the triangle's edges that are edges of
             // the polygon, measured across rows for mostly horizontal edges and across columns for others like the DS
             // does, and from the pixel center; inner edges are far away, so the nearest one gives the coverage
             // They're interpolated with perspective like the other values, which is close enough within a pixel
-            // Only solid polygons give coverage, and only when anti-aliasing like the DS, so others skip the work
-            bool distances = dsAntiAlias && !translucent;
             HB_ADD_TICKS(HB_GPU_SETUP_US, hbSetup);
             HB_TICK_TIMER(hbVertex);
             GpuVertex converted[10]; // Each polygon vertex is converted once, since the fan shares one
@@ -2454,7 +2469,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 for (int c = 0; c < 2; c++) {
                     GpuVertex &out = vertices[count++];
                     copyVertex(out, converted[(k + c) % polygon->size]);
-                    out.tex[2] = out.tex[3] = out.attrib[1] = 1000.0f;
+                    out.tex[2] = out.tex[3] = out.attrib[1] = 0.5f; // Fully covered, all outline
                 }
             }
             // Textured polygons whose triangles would crease the texture by more than an eighth of a texel, or their
@@ -2918,18 +2933,19 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                         }
                     };
 
-                    // Without anti-aliasing the whole row is one quad; with it, the DS gives the pixels up to x2 the
-                    // left edge's coverage, then the ones from x3 the right edge's, and the rest full coverage
+                    // The DS flags both ends of a row and the entire first and last rows as edges,
+                    // even where coverage is full.
                     if (!distances) {
                         addQuad(left, right, 0, 0, 0, 0);
                         continue;
                     }
-                    // Edge pixels with full coverage join the middle, so most rows still take a single quad
+                    // Fully covered edge pixels can join the middle when their flags agree.
                     int middle = std::max(left, std::min(x2 + 1, right)), end = std::max(middle, std::min(x3, right));
                     bool leftFull = (span.x1a == 0x3F && span.x2a == 0x3F), rightFull = (span.x3a == 0x3F && span.x4a == 0x3F);
+                    if (mixedEdges && !span.horizontal) leftFull = rightFull = false;
                     int from = leftFull ? left : middle, to = rightFull ? right : end;
                     if (!leftFull) addQuad(left, middle, x1, span.x1a, x2, span.x2a);
-                    addQuad(from, to, 0, 1000 * 63, 0, 1000 * 63);
+                    addQuad(from, to, 0, span.horizontal ? 63 : 1000 * 63, 0, 0);
                     if (!rightFull) addQuad(end, right, x3, span.x3a, x4, span.x4a);
                 }
             }
@@ -3093,7 +3109,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
 
                     // If only solid modulated triangles remain, no draw reads stencil IDs.
                     // Edge marking starts with bit 7 clear. Keep texture alpha for cutouts.
-                    solidMSAttribs = !bitmap && end &&
+                    solidMSAttribs = !mixedEdges && !bitmap && end &&
                         std::all_of(draws.begin(), draws.begin() + end, [](const GpuDraw &d) {
                             return d.shader == 1 && d.solid && d.depthWrite && !d.translucent && !d.shadow &&
                                 !d.depthEqual && !d.split && !d.rows && !d.quads && !d.lines;
@@ -3204,12 +3220,11 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             HB_LAP(HB_GPU_PASS_FILL_US);
         }
 
-        // The DS only marks a pixel as an edge if it's on its polygon's outline, so the inside of a polygon, where an
-        // opaque texel meets a translucent or transparent one that shows another ID behind, isn't outlined; marking every
-        // solid pixel next to another ID drew lines along texel edges in Solatorobo's clouds (issue 65). Mark the
-        // polygons' own outlines in the stencil's top bit for the edge pass to test: lines along each solid polygon's
-        // edges, a little nearer than they are so they pass over their own polygon, and whole draws for polygons drawn
-        // a row at a time or as wireframe, which have no outline listed, so those are marked as before
+        // Stencil limits the expensive neighbor samples to candidate outlines. With translucent
+        // polygons the final depth can hide a valid outline under e.g. steam in Solatorobo (#65).
+        // Let the solid pixel's own edge distance decide in that case, even if another line overlaps.
+        GX2CompareFunction outlineTest = translucentDepth ? GX2_COMPARE_FUNC_ALWAYS :
+            (wBuffer ? GX2_COMPARE_FUNC_GEQUAL : GX2_COMPARE_FUNC_LEQUAL);
         bool ownEdges = gpuEdges && fillCracks && !edgesFull;
         if (ownEdges) {
             clearAllMarks();
@@ -3217,7 +3232,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             GX2SetFetchShader(&mark.fetchShader);
             GX2SetVertexShader(mark.vertexShader);
             GX2SetPixelShader(mark.pixelShader);
-            GX2SetDepthStencilControl(TRUE, FALSE, wBuffer ? GX2_COMPARE_FUNC_GEQUAL : GX2_COMPARE_FUNC_LEQUAL, TRUE,
+            GX2SetDepthStencilControl(TRUE, FALSE, outlineTest, TRUE,
                 FALSE, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP,
                 GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP,
                 GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
@@ -3240,11 +3255,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
             }
             GX2SetViewport(0, 0, width, height, 0, 1);
 
-            // Polygons without a listed outline are marked whole where they're the front surface
-            GX2SetDepthStencilControl(TRUE, FALSE, wBuffer ? GX2_COMPARE_FUNC_GEQUAL : GX2_COMPARE_FUNC_LEQUAL, TRUE,
-                FALSE, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_REPLACE, GX2_STENCIL_FUNCTION_KEEP,
-                GX2_STENCIL_FUNCTION_KEEP, GX2_COMPARE_FUNC_ALWAYS, GX2_STENCIL_FUNCTION_KEEP,
-                GX2_STENCIL_FUNCTION_KEEP, GX2_STENCIL_FUNCTION_KEEP);
+            // Polygons without a listed outline are marked whole as candidates
             GX2SetAlphaTest(TRUE, GX2_COMPARE_FUNC_GREATER, alphaMin);
             for (GpuDraw &draw : draws) {
                 if (!(draw.solid || draw.split) || !(draw.rows || draw.quads || draw.lines) || draw.shadow) continue;

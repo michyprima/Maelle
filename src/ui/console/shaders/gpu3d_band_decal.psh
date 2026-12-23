@@ -44,7 +44,8 @@
 ; The attributes are then encoded by C2 and C3, which leave them as they are for full-precision attributes, or fit
 ; them in 16 bits each: the ID and flags times C2.x plus C2.y, and the depth times C2.z, or with C3.x set, its log
 ; times C2.w.
-00 ALU: ADDR(32) CNT(25)
+; C3.y adds 256 to the solid ID for interior pixels when tracking outlines, zero otherwise.
+00 ALU: ADDR(32) CNT(27)
     0  x: MUL R7.x, R0.y, R3.x
        y: MUL R7.y, R0.y, R3.z
        z: MUL R7.z, R0.y, R4.y
@@ -59,7 +60,9 @@
     5  x: MIN R5.x, R5.x, R2.y
        y: FLOOR R0.y, R0.y
     6  x: ADD R5.x, R5.x, 0.5f
+       w: SETGT R5.w, R5.x, 1.0f
     7  x: MAX R5.x, R5.x, 0.0f
+       w: MULADD R5.w, R5.w, C3.y, 0.5f
     8  x: MIN R5.x, R5.x, 1.0f
        y: ADD R0.y, R0.y, 0.5f
     9  x: ADD R5.x, -R5.x, 1.0f
@@ -70,7 +73,7 @@
    13  x: MUL R0.x, R0.x, C0.x
 01 TEX: ADDR(128) CNT(1) VALID_PIX
    14  SAMPLE R0, R0.xy00, t0, s0
-02 ALU: ADDR(57) CNT(60)
+02 ALU: ADDR(59) CNT(60)
    15  x: MUL R6.x, R0.x, (0x427F0000, 63.75f).x
        y: MUL R6.y, R0.y, (0x427F0000, 63.75f).y
        z: MUL R6.z, R0.z, (0x427F0000, 63.75f).z
@@ -109,7 +112,7 @@
        y: ADD R1.y, R1.y, (0x3C008081, 0.007843138f).y
        z: ADD R1.z, R1.z, (0x3C008081, 0.007843138f).z
    26  t: RECIP_IEEE R4.x, R2.z
-   27  x: ADD R2.x, R2.x, 0.5f
+   27  x: ADD R2.x, R2.x, R5.w
        y: MUL R2.y, R2.w, R4.x
    28  x: FLOOR R2.x, R2.x
        z: MUL R4.z, R2.y, C2.z

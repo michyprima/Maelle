@@ -40,7 +40,8 @@
 ; them in 16 bits each: the ID and flags times C2.x plus C2.y, and the depth times C2.z, or with C3.x set, its log
 ; times C2.w.
 ; Calculate S, T and coverage together, keeping coverage in z until the ID is encoded.
-00 ALU: ADDR(32) CNT(19)
+; C3.y adds 256 to the solid ID for interior pixels when tracking outlines, zero otherwise.
+00 ALU: ADDR(32) CNT(21)
     0  x: ADD R0.x, R0.x, (0x3B000000, 0.001953125f).x
        y: ADD R0.y, R0.y, (0x3B000000, 0.001953125f).y
        z: MIN R5.z, R0.z, R0.w
@@ -50,18 +51,20 @@
     2  x: MAX R0.x, R0.x, R3.x
        y: MAX R0.y, R0.y, R3.y
        z: ADD R5.z, R5.z, 0.5f
+       w: SETGT R5.w, R5.z, 1.0f
     3  x: MIN R0.x, R0.x, R3.z
        y: MIN R0.y, R0.y, R3.w
        z: MAX R5.z, R5.z, 0.0f
+       w: MULADD R5.w, R5.w, C3.y, 0.5f
     4  x: ADD R0.x, R0.x, 0.5f
        y: ADD R0.y, R0.y, 0.5f
        z: MIN R5.z, R5.z, 1.0f
     5  x: MUL R0.x, R0.x, C0.x
        y: MUL R0.y, R0.y, C0.y
        z: ADD R5.z, -R5.z, 1.0f
-01 TEX: ADDR(112) CNT(1) VALID_PIX
+01 TEX: ADDR(128) CNT(1) VALID_PIX
     6  SAMPLE R0, R0.xy00, t0, s0
-02 ALU: ADDR(51) CNT(60)
+02 ALU: ADDR(53) CNT(60)
     7  x: MUL R6.x, R0.x, (0x427F0000, 63.75f).x
        y: MUL R6.y, R0.y, (0x427F0000, 63.75f).y
        z: MUL R6.z, R0.z, (0x427F0000, 63.75f).z
@@ -100,7 +103,7 @@
        y: ADD R1.y, R1.y, (0x3C008081, 0.007843138f).y
        z: ADD R1.z, R1.z, (0x3C008081, 0.007843138f).z
    18  t: RECIP_IEEE R4.x, R2.z
-   19  x: ADD R2.x, R2.x, 0.5f
+   19  x: ADD R2.x, R2.x, R5.w
        y: MUL R2.y, R2.w, R4.x
    20  x: FLOOR R2.x, R2.x
        z: MUL R4.z, R2.y, C2.z

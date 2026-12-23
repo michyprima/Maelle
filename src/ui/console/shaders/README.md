@@ -19,6 +19,11 @@ solid modulated triangles. They sample texture alpha for the alpha test and writ
 and depth to the second target. The three edge distances are zero for these triangles, so the usual
 coverage calculation adds a constant `(1 - 0.5) * 0.984375 = 0.4921875` to the rounded ID and flags.
 
+When edge marking is enabled and a translucent polygon can write depth or opaque texels, the polygon shaders add
+256 to the ID and flags for pixels more than one pixel inside the polygon. Only opaque fragments update that channel.
+The stencil narrows down the candidates, then `gpu3d_edge.psh` rejects interior pixels and ignores bit 8 when
+comparing neighboring IDs. Run `python3 check_edges.py` with NumPy to test the shader arithmetic and packing.
+
 ## Packing ALU instructions
 
 The GPU runs an ALU group of up to five instructions, x, y, z and w plus the transcendental slot t, in the time of one,

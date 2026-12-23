@@ -21,15 +21,18 @@
 ; The attributes are then encoded by C2 and C3, which leave them as they are for full-precision attributes, or fit
 ; them in 16 bits each: the ID and flags times C2.x plus C2.y, and the depth times C2.z, or with C3.x set, its log
 ; times C2.w.
-00 ALU: ADDR(32) CNT(17)
+; C3.y adds 256 to the solid ID for interior pixels when tracking outlines, zero otherwise.
+00 ALU: ADDR(32) CNT(19)
     0  x: MIN R5.x, R0.z, R0.w
     1  x: MIN R5.x, R5.x, R2.y
     2  x: ADD R5.x, R5.x, 0.5f
+       w: SETGT R5.w, R5.x, 1.0f
     3  x: MAX R5.x, R5.x, 0.0f
+       w: MULADD R5.w, R5.w, C3.y, 0.5f
     4  x: MIN R5.x, R5.x, 1.0f
     5  x: ADD R5.x, -R5.x, 1.0f
     6  t: RECIP_IEEE R4.x, R2.z
-    7  x: ADD R2.x, R2.x, 0.5f
+    7  x: ADD R2.x, R2.x, R5.w
        y: MUL R2.y, R2.w, R4.x
     8  x: FLOOR R2.x, R2.x
        z: MUL R4.z, R2.y, C2.z
