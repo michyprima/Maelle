@@ -317,10 +317,12 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size, bool 
         }
 
         // Clip into whichever buffer isn't holding the current vertices
+        // A side adds at most one vertex to a flat convex polygon, so 10 fit; a twisted quad can cross a side 4 times
+        // and come out with up to 12, so vertices past 10 are dropped, since the buffers and renderers hold 10
         Vertex *output = (vertices == clipped) ? buffer : clipped;
         int oldSize = *size;
         *size = 0;
-        for (int j = 0; j < oldSize; j++) {
+        for (int j = 0; j < oldSize && *size < 10; j++) {
             // Get the unclipped vertices
             Vertex *current = &vertices[j];
             Vertex *previous = &vertices[(j - 1 + oldSize) % oldSize];
@@ -330,7 +332,7 @@ bool Gpu3D::clipPolygon(Vertex *unclipped, Vertex *clipped, uint8_t *size, bool 
             if (currentVal >= -current->w) { // Current vertex in bounds
                 if (previousVal < -previous->w) // Previous vertex not in bounds
                     output[(*size)++] = intersection(current, previous, currentVal, previousVal);
-                output[(*size)++] = *current;
+                if (*size < 10) output[(*size)++] = *current;
             }
             else if (previousVal >= -previous->w) { // Previous vertex in bounds
                 output[(*size)++] = intersection(current, previous, currentVal, previousVal);
