@@ -758,7 +758,6 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
             hiResScreens = screens3D;
             hiResShift = shift3D;
             hiResFade = core->gpu.lastFade3D;
-            captureData = captured;
 #ifdef CAPTURE_DUMP
             // Debug: log each frame's conditions for showing a capture through an affine background while one is kept
             if (captured.dumpReason & 2) {
@@ -767,7 +766,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
                 if (zoomLog) {
                     fprintf(zoomLog, "%u reason %08X affine %d shown %d hiRes %d tiled %d capTiled %d screens %d used %d\n",
                         core->gpu.lastFrameId, captured.dumpReason, captured.affine, captured.shown, hiRes != nullptr,
-                        hiRes && core->gpu.lastHiResTiled, captured.tiled, screens3D, captured.lines[0].used);
+                        hiRes && core->gpu.lastHiResTiled, captured.tiled, screens3D, captured.affine && captured.lines[0].used);
                     fflush(zoomLog);
                 }
             }
@@ -789,6 +788,7 @@ void ConsoleUI::mainLoop(MenuTouch (*specialTouch)(), ScreenLayout *touchLayout)
                     createHiResTexture(captured.hiRes, captured.hiRes != lastHiRes && captured.hiRes != hiRes);
             captureSourceTexture = !hiResCaptureTexture ? nullptr : !captured.source ? allSource3D :
                 createPackedTexture(&captured.source[captured.sourceHalf * 256 * 192], 256, 192, captured.source != packedData);
+            captureData = std::move(captured);
             if (hiResCaptureTexture && !captureSourceTexture) {
                 // Without its source, the capture's pixels can't be told apart, so they're shown at the DS's resolution
                 destroyHiResTexture(hiResCaptureTexture);

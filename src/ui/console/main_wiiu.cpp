@@ -748,7 +748,7 @@ static bool initMerge() {
     return true;
 }
 
-static int captureLines(int scale, int hiResShift, const CaptureOut &data, bool join = true) {
+static int captureLines(int scale, int hiResShift, const CaptureOut &data, bool join = true, bool merge = false) {
     // Fill this frame's quads for a capture engine A shows through an affine background, each reading the capture where
     // its scanlines' entries say the background read it, from each high-res pixel's top left corner, like the core's CPU
     // path, with a margin under a 512th of a high-res pixel so it's rounded down the same way; return how many there are
@@ -790,7 +790,7 @@ static int captureLines(int scale, int hiResShift, const CaptureOut &data, bool 
             coords[v * 2 + 1] = y / 192;
             // The screen pixel shown at this place of the frame, which the screen shaders read moved by the 3D scroll,
             // then the same for the screen's own pixels, which the top pass and the capture screens read
-            for (int pass = 0; pass < 2; pass++) {
+            for (int pass = merge ? 0 : 1; pass < 2; pass++) {
                 float sx = x - (pass ? 0 : hiResShift), across = sx - half, along = down - half;
                 float u = baseX + entry.pa * across + entry.pb * along;
                 float w = baseY + entry.pc * across + entry.pd * along;
@@ -804,14 +804,17 @@ static int captureLines(int scale, int hiResShift, const CaptureOut &data, bool 
         quads++;
         top = bottom;
     }
-    DCFlushRange(positions, sizeof(mergePositions[0]));
-    DCFlushRange(coords, sizeof(mergeCoords[0]));
-    DCFlushRange(colors, sizeof(mergeColors[0]));
-    DCFlushRange(tops, sizeof(topColors[0]));
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, positions, sizeof(mergePositions[0]));
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, coords, sizeof(mergeCoords[0]));
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, colors, sizeof(mergeColors[0]));
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, tops, sizeof(topColors[0]));
+    // Each quad occupies whole 32-byte cache lines. The fused shader only reads
+    // top colors, while the separate merge pass also needs shifted coordinates.
+    auto upload = [quads](float *buffer, int components) {
+        uint32_t bytes = quads * 4 * components * sizeof(float);
+        DCFlushRange(buffer, bytes);
+        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, buffer, bytes);
+    };
+    upload(positions, 2);
+    upload(coords, 2);
+    if (merge) upload(colors, 4);
+    upload(tops, 4);
     return quads;
 }
 
@@ -824,7 +827,7 @@ static bool mergeCapture(int scale, void *screen, void *hiRes, bool hiResTiled, 
     // it, which needs the capture in the GPU renderer's format; return whether that was made
     int set = composeCurrent;
     float *positions = mergePositions[set], *coords = mergeCoords[set], *colors = mergeColors[set], *tops = topColors[set];
-    int quads = captureLines(scale, hiResShift, data, join);
+    int quads = captureLines(scale, hiResShift, data, join, true);
 
     GX2ColorBuffer &merged = mergeTargets[scale - 1][set];
     GX2SetViewport(0, 0, merged.surface.width, merged.surface.height, 0, 1);
@@ -1203,7 +1206,7 @@ void ConsoleUI::composeScreens(void *top, void *bottom, void *hiRes, int hiResSc
             uint32_t header[] = { 0x5A4D5031, (uint32_t)scale, (uint32_t)dumpScreen, (uint32_t)hiResShift,
                 (uint32_t)captureData.shift, dumpTop, hiResTiled, (uint32_t)sizeof(CaptureLine) };
             fwrite(header, sizeof(header), 1, file);
-            fwrite(captureData.lines, sizeof(captureData.lines), 1, file);
+            fwrite(captureData.lines.data(), sizeof(CaptureLine), captureData.lines.size(), file);
             dumpSurface(file, 'OUT ', composeTargets[dumpIndex][dumpScreen][set].surface, false);
             dumpSurface(file, 'NATV', ((GX2Texture*)dumpNative)->surface, true);
             dumpSurface(file, 'LIVE', ((GX2Texture*)hiRes)->surface, !hiResTiled);
@@ -1433,6 +1436,7 @@ static void shaderTiming(FILE *file) {
         captureTexture->surface.image = captured;
         void *showingTexture = ConsoleUI::createPackedTexture(showing, 256, 192);
         static CaptureOut lines;
+        lines.lines.resize(192);
         for (int config = 0; config < 5 && affineReady[1][1][1] && tiledFits && showingTexture; config++) {
             static const char *configNames[] = { "own capture", "own capture, line quads", "own capture, line quads, zoomed",
                 "own capture, zoomed", "shared capture, line quads, zoomed" };

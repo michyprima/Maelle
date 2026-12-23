@@ -309,8 +309,10 @@ void Gpu::markHiResCapture(Buffers &buffers, bool mixed, bool swapped) {
                 buffers.captured.shown = shown;
                 buffers.captured.affine = affine;
                 buffers.captured.affineHalf = swapped ? 0 : 1;
-                if (affine)
-                    memcpy(buffers.captured.lines, engineA->getCaptureLines(), sizeof(buffers.captured.lines));
+                if (affine) {
+                    const CaptureLine *lines = engineA->getCaptureLines();
+                    buffers.captured.lines.assign(lines, lines + 192);
+                }
             }
         }
     }
@@ -522,11 +524,11 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
                 int row = (y % 192) * 256;
                 // Engine A showing a capture through an affine background reads each high-res pixel where the background
                 // would read it if it were a pixel of its own, scaled up in 256ths of a DS pixel
-                const CaptureLine &affine = cap.lines[y % 192];
-                bool affineLine = cap.affine && cap.hiRes && y / 192 == cap.affineHalf && affine.used;
+                const CaptureLine *affine = cap.affine ? &cap.lines[y % 192] : nullptr;
+                bool affineLine = affine && cap.hiRes && y / 192 == cap.affineHalf && affine->used;
                 auto readCapture = [&](int x, int dx, int dy) -> uint32_t {
-                    int u = (affine.x + affine.pa * x) * scale + affine.pa * dx + affine.pb * dy;
-                    int v = (affine.y + affine.pc * x) * scale + affine.pc * dx + affine.pd * dy;
+                    int u = (affine->x + affine->pa * x) * scale + affine->pa * dx + affine->pb * dy;
+                    int v = (affine->y + affine->pc * x) * scale + affine->pc * dx + affine->pd * dy;
                     int hx = (u >> 8) + cap.shift * scale;
                     int hy = std::min(std::max(v >> 8, 0), 192 * scale - 1);
                     return (hx >= 0 && hx < width) ? cap.hiRes[hy * width + hx] : 0;
@@ -613,7 +615,7 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop, uint32_t **hiRes3D, int *screens
         freeFramebuffer(buffers.blend);
     }
     if (hiRes3D && captured) {
-        *captured = buffers.captured;
+        *captured = std::move(buffers.captured);
     }
     else {
         freeFramebuffer(buffers.captured.hiRes);
@@ -711,7 +713,7 @@ void Gpu::gbaScanline308() {
 
             // Add the frame to the queue
             mutex.lock();
-            framebuffers.push(buffers);
+            framebuffers.push(std::move(buffers));
             ready.store(true);
             mutex.unlock();
         }
@@ -1020,11 +1022,13 @@ void Gpu::scanline355() {
                 // display swap than the one it drew with, like their lines were; it has them only when engine A drew
                 // this frame into drawBuffer
                 if (buffers.hiRes3D && engineA->hasFrameBlends() && drawBlend && buffers.framebuffer == drawnFrame) {
-                    for (int y = 0; y < 192; y++) {
-                        bool swap = bool(lineSwaps[y >> 5] & BIT(y & 31));
-                        if (swap != drawSwap && engineA->hasBlendLine(y))
-                            memcpy(&drawBlend[(swap ? 0 : 256 * 192) + y * 256], &drawBlend[(swap ? 256 * 192 : 0) + y * 256],
-                                256 * sizeof(uint32_t));
+                    if (mixed || swapped != drawSwap) {
+                        for (int y = 0; y < 192; y++) {
+                            bool swap = bool(lineSwaps[y >> 5] & BIT(y & 31));
+                            if (swap != drawSwap && engineA->hasBlendLine(y))
+                                memcpy(&drawBlend[(swap ? 0 : 256 * 192) + y * 256], &drawBlend[(swap ? 256 * 192 : 0) + y * 256],
+                                    256 * sizeof(uint32_t));
+                        }
                     }
                     buffers.blend = drawBlend;
                     buffers.blend3D = engineA->getFrameBlend();
@@ -1049,7 +1053,7 @@ void Gpu::scanline355() {
 
             // Add the frame to the queue
             mutex.lock();
-            framebuffers.push(buffers);
+            framebuffers.push(std::move(buffers));
             ready.store(true);
             mutex.unlock();
             EP_ADD(EP_FRAMECOPY, frameCopy);

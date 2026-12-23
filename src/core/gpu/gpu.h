@@ -30,6 +30,7 @@
 #include "../worker_thread.h"
 #include <mutex>
 #include <queue>
+#include <vector>
 
 #include "../defines.h"
 #include "../atomic.h"
@@ -57,7 +58,7 @@ struct CaptureOut {
     bool shown = false; // Whether the other screen has pixels with bit 27
     bool affine = false; // Whether engine A's screen has pixels with bit 29
     int affineHalf = 0; // Which half of the frame has engine A's lines then
-    CaptureLine lines[192];
+    std::vector<CaptureLine> lines; // Only affine captures carry scanline parameters
 #ifdef CAPTURE_DUMP
     uint32_t dumpReason = 0; // Debug: which conditions handing over a capture had for the frame, see markHiResCapture
 #endif
@@ -95,7 +96,7 @@ public:
     static uint32_t *nativeImage(uint32_t *frame) { return frame + maxHiResPixels; }
     uint32_t *newHiRes3D();
 
-    static uint8_t fadeLevel(uint8_t level, uint16_t fade) {
+    static constexpr uint8_t fadeLevel(uint8_t level, uint16_t fade) {
         // Apply master brightness to a 6-bit color level, as its mode in the top 2 bits and a factor from 1 to 16, or 0
         // for none
         int factor = fade & 0x1F;

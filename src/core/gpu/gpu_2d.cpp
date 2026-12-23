@@ -22,6 +22,21 @@
 #include "../core.h"
 #include "../emu_profile.h"
 
+// Master brightness has two modes and 16 nonzero factors. Share the same rows
+// between both engines and the VRAM display path, which uses only even levels.
+static const uint8_t *fadeLevels(uint16_t fade) {
+    struct Table {
+        uint8_t rows[32][64] = {};
+        constexpr Table() {
+            for (int i = 0; i < 32; i++)
+                for (int level = 0; level < 64; level++)
+                    rows[i][level] = Gpu::fadeLevel(level, (i < 16 ? 0x4000 : 0x8000) | ((i & 15) + 1));
+        }
+    };
+    static constexpr Table table;
+    return table.rows[((fade >> 11) & 16) + (fade & 31) - 1];
+}
+
 Gpu2D::Gpu2D(Core *core, bool engine): core(core), engine(engine) {
     // Set up 2D GPU engine A or B
     bgVramAddr = 0x6000000 + engine * 0x200000;
@@ -394,15 +409,13 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
         if (shown) {
             // Validate against the unfaded RGB5 value in VRAM, then apply master brightness
             // in the same pass. Only the 32 even levels can occur after RGB5 expansion.
-            uint8_t levels[32];
-            if (fade)
-                for (int i = 0; i < 32; i++) levels[i] = Gpu::fadeLevel(i * 2, fade);
+            const uint8_t *levels = fade ? fadeLevels(fade) : nullptr;
             for (int i = 0; i < 256; i++) {
                 uint16_t color = readLsb<uint16_t>(&src[i * 2]);
                 uint32_t pixel = rgb5ToRgb6(color);
                 uint32_t mark = (shown[i] & 0x3EFBE) == pixel ? (shown[i] & BIT(26)) : 0;
-                if (fade) pixel = (levels[(color >> 10) & 31] << 12) | (levels[(color >> 5) & 31] << 6) |
-                    levels[color & 31];
+                if (levels) pixel = (levels[(pixel >> 12) & 63] << 12) | (levels[(pixel >> 6) & 63] << 6) |
+                    levels[pixel & 63];
                 dst[i] = pixel | mark;
             }
             vramLines = line + 1;
@@ -441,9 +454,7 @@ void Gpu2D::drawScanline(int line, uint32_t capCnt) {
     uint32_t marks = (fade == frameFade) ? (BIT(24) | BIT(26) | BIT(27) | BIT(28) | BIT(29)) : 0;
     uint32_t *pixel = &framebuffer[line * 256];
     if (fade) {
-        uint8_t levels[64];
-        for (int i = 0; i < 64; i++)
-            levels[i] = Gpu::fadeLevel(i, fade);
+        const uint8_t *levels = fadeLevels(fade);
         for (int i = 0; i < 256; i++)
             pixel[i] = (pixel[i] & marks) | (levels[(pixel[i] >> 12) & 0x3F] << 12) |
                 (levels[(pixel[i] >> 6) & 0x3F] << 6) | levels[pixel[i] & 0x3F];
