@@ -56,15 +56,7 @@ public:
     static const int CLEAN_LINES = 64;
     uintptr_t cleanLines[CLEAN_LINES] = {};
 
-    // GBA wait states: WAITCNT, the wait states of a sequential (also each code fetch) and a nonsequential 16-bit and
-    // 32-bit access in each region, and whether the cartridge prefetch buffer is on
-    uint16_t gbaWaitCnt = 0;
-    uint8_t gbaWaitS[2][16] = {};
-    uint8_t gbaWaitN[2][16] = {};
-    bool gbaPrefetch = false;
-    void writeGbaWaitCnt(uint16_t mask, uint16_t value);
-
-    uint8_t palette[0x800] = {}; // 2KB palette
+    alignas(8) uint8_t palette[0x800] = {}; // 2KB palette, aligned since the 2D engines read up to 64 bits at a time
     uint8_t oam[0x800] = {}; // 2KB OAM
     uint8_t *engAExtPal[5] = {};
     uint8_t *engBExtPal[5] = {};
@@ -72,6 +64,14 @@ public:
     uint8_t *pal3D[6] = {};
     volatile uint32_t textureMapChanges = 0; // Counts when 3D texture data might have changed, which needs a remap
     volatile uint32_t paletteMapChanges = 0; // The same for 3D texture palettes
+
+    // GBA wait states: WAITCNT, the wait states of a sequential (also each code fetch) and a nonsequential 16-bit and
+    // 32-bit access in each region, and whether the cartridge prefetch buffer is on
+    uint16_t gbaWaitCnt = 0;
+    uint8_t gbaWaitS[2][16] = {};
+    uint8_t gbaWaitN[2][16] = {};
+    bool gbaPrefetch = false;
+    void writeGbaWaitCnt(uint16_t mask, uint16_t value);
 
     Memory(Core *core);
     ~Memory();
