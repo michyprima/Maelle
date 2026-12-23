@@ -171,7 +171,7 @@ MUTATIONS = [
     ('e.stw(9, offRegs + 14 * 4, R_ARM);\n', ''), # 44: A return doesn't swap R14
     ('e.call(addrRestoreCpsr);\n        e.call(codeRefresh);\n', 'e.call(addrRestoreCpsr);\n'), # 45: A return's slow path doesn't refresh
     ('                setDirty(sqrt ? addrSqrtDirty : addrDivDirty);\n            }\n            e.blr();\n            e.patchBc(next);\n        }\n    }\n    e.patchB(done);', '            }\n            e.blr();\n            e.patchBc(next);\n        }\n    }\n    e.patchB(done);'), # 46: Writing a math word leaves the old result
-    ('if (!block->thumb && native && nativeKind(op, arm7) == NK_ALU_PC && (op & BIT(20))) {\n            differ', 'if (false) {\n            differ'), # 47: A return to THUMB at the next address stays in ARM
+    ('if (!block->thumb && native && info.kind == NK_ALU_PC && (op & BIT(20))) {\n            differ', 'if (false) {\n            differ'), # 47: A return to THUMB at the next address stays in ARM
     ('e.rlwimi(7, 9, 0, 24, 24);\n', ''), # 48: Writing IE changes bit 7
     ('e.rlwinm_(9, 9, 7, 31, 31);', 'e.rlwinm_(9, 9, 6, 31, 31);'), # 49: Clearing IF checks the wrong FIFO condition
     ('e.lwz(8, offIrf + 4, R_ARM);', 'e.lwz(8, offIrf, R_ARM);'), # 50: Reading IF gets the high word

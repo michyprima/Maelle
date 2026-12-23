@@ -1478,10 +1478,17 @@ static bool thumbBranch(uint32_t op, bool arm7) {
     return false;
 }
 
-uint32_t Jit::armOpcode(JitBlock *block, size_t i) {
-    // Get an instruction as ARM, which is what decides its native code
-    uint32_t op = block->instrs[i].opcode;
-    return block->thumb ? thumbToArm(op) : op;
+Jit::EmitInfo Jit::analyzeInstr(JitBlock *block, size_t i) {
+    // Decode THUMB and classify the instruction once, including whether it can share a cycle check.
+    uint32_t raw = block->instrs[i].opcode;
+    uint32_t op = block->thumb ? thumbToArm(raw) : raw;
+    int kind = nativeKind(op, arm7);
+    // Runs are native ALU instructions and loads. Stores can halt the CPU, change code or schedule an
+    // immediate event. MRS still checks on its own, as it did when it ended blocks.
+    bool batched = codeFast && !testing && !block->exact &&
+        (kind == NK_ALU || kind == NK_MULTIPLY || (kind == NK_MISC && (op & BIT(4))) ||
+        ((kind == NK_TRANSFER || kind == NK_HALF || kind == NK_BLOCK) && (op & BIT(20))));
+    return { op, uint8_t(kind), batched, block->thumb && thumbBranch(raw, arm7) };
 }
 
 // How a compare fused with the condition after it leaves cr1, for each condition: what's compared (0 for none, 1 for
@@ -1507,14 +1514,14 @@ void Jit::fuseCompare(PpcEmitter &e, uint32_t op) {
     JitBlock *block = genBlock;
     size_t i = genIndex;
     fusedIndex = -1;
-    if (!block || i + 1 >= block->instrs.size() || (armOpcode(block, i) >> 28) != 0xE || !(op & BIT(20))) return;
-    if (!batched(block, i) || !(batched(block, i + 1) || endsRun(block, i + 1))) return;
+    if (!block || i + 1 >= block->instrs.size() || (emitInfo[i].op >> 28) != 0xE || !(op & BIT(20))) return;
+    if (!joined(i)) return;
     uint32_t address;
     if (fetchLines(block, i + 1, false, address)) return;
     uint32_t raw = block->instrs[i + 1].opcode, cond;
     if (block->thumb) {
         if ((raw & 0xF000) == 0xD000 && thumbBranch(raw, arm7)) cond = (raw >> 8) & 0xF;
-        else cond = armOpcode(block, i + 1) >> 28;
+        else cond = emitInfo[i + 1].op >> 28;
     }
     else {
         cond = raw >> 28;
@@ -2420,17 +2427,21 @@ void Jit::findLiveFlags(JitBlock *block) {
     // that isn't in a run, which covers everywhere code can stop or leave the block, so the state there is always
     // exact. Only instructions in a run that's followed by more of it can have flags nothing reads after them
     size_t count = block->instrs.size();
+    // A non-native sentinel ends the last run without a bounds check on each lookahead.
+    emitInfo.resize(count + 1);
+    emitInfo[count] = {};
     liveFlags.assign(count, FLAG_ALL);
     int live = FLAG_ALL;
     for (size_t i = count; i-- > 0;) {
-        if (!batched(block, i)) {
+        emitInfo[i] = analyzeInstr(block, i);
+        const EmitInfo &info = emitInfo[i];
+        if (!info.batched) {
             live = FLAG_ALL;
             continue;
         }
         liveFlags[i] = live;
-        uint32_t op = armOpcode(block, i);
         int reads, writes, always;
-        flagUse(op, nativeKind(op, arm7), reads, writes, always);
+        flagUse(info.op, info.kind, reads, writes, always);
         live = (live & ~always) | reads;
     }
 }
@@ -2449,14 +2460,18 @@ int Jit::fetchLines(JitBlock *block, size_t i, bool entry, uint32_t &address) {
     // line, and when that's inside a run, the lines starting in the rest of the run
     if (!fetches(block)) return 0;
     uint32_t step = block->thumb ? 2 : 4;
-    auto joined = [&](size_t j) { return batched(block, j) && (batched(block, j + 1) || endsRun(block, j + 1)); };
+    auto inRun = [&](size_t j) {
+        // An entry into an older block cannot use the current block's scratch data.
+        if (!entry) return joined(j);
+        return j + 1 < block->instrs.size() && analyzeInstr(block, j).batched && analyzeInstr(block, j + 1).native();
+    };
     auto first = [&](size_t j) { return !((block->address + j * step) & 0x1F); };
-    bool start = i == 0 || !joined(i - 1);
+    bool start = i == 0 || !inRun(i - 1);
     if (!entry && !start) return 0;
     int lines = entry ? !(start && first(i)) : (i == 0 || first(i));
     address = ((block->address + i * step) & ~0x1F) + (lines ? 0 : 32);
     if (entry && start) return lines;
-    for (size_t j = i; joined(j); j++) lines += first(j + 1);
+    for (size_t j = i; inRun(j); j++) lines += first(j + 1);
     return lines;
 }
 
@@ -2503,26 +2518,6 @@ void Jit::emitFetchPaths(PpcEmitter &e) {
     fetchPaths.clear();
 }
 
-bool Jit::batched(JitBlock *block, size_t i) {
-    // Check if an instruction is in a run whose cycles are checked together, which is only done with fast timing
-    // Runs are native ALU instructions and loads; stores always check, since they can halt the CPU, change code
-    // or schedule something that has to happen straight away, and jumps end runs since they leave the block
-    if (!codeFast || testing || block->exact || i >= block->instrs.size()) return false;
-    uint32_t op = armOpcode(block, i);
-    int kind = nativeKind(op, arm7);
-    // MRS checks on its own, as it did when it ended blocks, so what runs around it stays the same
-    if (kind == NK_ALU || kind == NK_MULTIPLY || (kind == NK_MISC && (op & BIT(4)))) return true;
-    return (kind == NK_TRANSFER || kind == NK_HALF || kind == NK_BLOCK) && (op & BIT(20));
-}
-
-bool Jit::endsRun(JitBlock *block, size_t i) {
-    // Check if an instruction outside of a run can do the check for the run before it, instead of checking twice in a row
-    // This is left out for the interpreter's handlers, which are the ones that use the time more than in passing
-    if (i >= block->instrs.size() || batched(block, i)) return false;
-    if (block->thumb && thumbBranch(block->instrs[i].opcode, arm7)) return true;
-    return nativeKind(armOpcode(block, i), arm7) != NK_NONE;
-}
-
 void Jit::stepPc(PpcEmitter &e) {
     // Bring the program counter register up to the current instruction, which is only needed before something uses it
     if (pcBehind) e.addi(R_PC, R_PC, pcBehind);
@@ -2532,19 +2527,20 @@ void Jit::stepPc(PpcEmitter &e) {
 void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool &ok) {
     // Generate one instruction; the program counter register only holds its value after stepping
     // Instructions in a run don't use it until the check at the end, so they leave stepping until then
-    uint32_t raw = block->instrs[i].opcode, op = armOpcode(block, i);
+    const EmitInfo &info = emitInfo[i];
+    uint32_t raw = block->instrs[i].opcode, op = info.op;
     flagsLive = liveFlags[i];
     genBlock = block;
     genIndex = i;
     if (fusedIndex >= 0 && size_t(fusedIndex) != i) fusedIndex = -1;
-    if (!batched(block, i)) stepPc(e);
+    if (!info.batched) stepPc(e);
 
     // A jump to somewhere in its own line of code doesn't need the code cache checked for it
     auto sameLine = [&](uint32_t target) { return fetches(block) && !(((pc - (block->thumb ? 4 : 8)) ^ target) >> 5); };
 
     // Instructions with a condition in the middle of a run count the cycle a failed condition takes with the run's, and
     // add the rest of their cycles when they run, so both ways through can share the end
-    if (batched(block, i) && (op >> 28) != 0xE && (batched(block, i + 1) || endsRun(block, i + 1))) {
+    if (joined(i) && (op >> 28) != 0xE) {
         uint32_t *skip = condSkip(e, op >> 28);
         emitNative(e, (op & 0x0FFFFFFF) | 0xE0000000, pc);
         uint32_t *last = e.here() - 1;
@@ -2563,9 +2559,9 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
     }
 
     // Conditional branches go their own way straight after the condition, so neither path has to check where it went
-    bool thumbCond = block->thumb && (raw & 0xF000) == 0xD000 && thumbBranch(raw, arm7);
-    if (thumbCond || (!block->thumb && nativeKind(op, arm7) == NK_BRANCH && (op >> 28) != 0xE)) {
-        bool run = i > 0 && batched(block, i - 1);
+    bool thumbCond = info.thumbBranch && (raw & 0xF000) == 0xD000;
+    if (thumbCond || (!block->thumb && info.kind == NK_BRANCH && (op >> 28) != 0xE)) {
+        bool run = i > 0 && emitInfo[i - 1].batched;
         uint32_t target = thumbCond ? (pc + ((int32_t)(int8_t)raw << 1)) : ((pc + ((int32_t)(op << 8) >> 6)) & ~0x3);
         uint32_t *skip = condSkip(e, thumbCond ? ((raw >> 8) & 0xF) : (op >> 28));
 
@@ -2595,14 +2591,14 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
 
     // THUMB reads the program counter as word aligned for its offsets, and has its own branches
     bool wordPc = block->thumb && ((raw >> 11) == 0x09 || (raw >> 11) == 0x14);
-    bool branch = block->thumb && thumbBranch(raw, arm7);
+    bool branch = info.thumbBranch;
     // The second half of a BL or BLX that follows its first half goes where the two say; entries into the middle of
     // the block don't come in between them, so the link register is what the first half set
     bool callPair = branch && thumbCallPair(block, i, arm7);
     uint32_t callTarget = callPair ? (pc - 2 + ((int32_t)(block->instrs[i - 1].opcode << 21) >> 9) + ((raw & 0x7FF) << 1)) : 0;
     if (branch) emitThumbBranch(e, raw, pc, callPair, callTarget);
     bool native = branch || emitNative(e, op, wordPc ? (pc & ~0x3) : pc);
-    bool memoryPc = !native || (branch ? (raw & 0xF800) != 0xF000 : nativeJumps(nativeKind(op, arm7)));
+    bool memoryPc = !native || (branch ? (raw & 0xF800) != 0xF000 : nativeJumps(info.kind));
 
     if (!native) {
         // Call the interpreter handler, with the program counter stored for it to read
@@ -2637,8 +2633,7 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
     // after the last one, or after the native instruction that follows it, so events can happen a few instructions late
     // and loads and stores can see the time a little behind; jumps into the middle of a run still count the cycles of
     // what they run, by starting with the cycles before them taken off
-    bool inRun = batched(block, i);
-    if (inRun && (batched(block, i + 1) || endsRun(block, i + 1))) {
+    if (joined(i)) {
         // Instructions without a condition end by setting their cycles, which are counted here in place of that, to
         // be added by the run's check; only cycles that depend on what runs are added as they go
         uint32_t *last = e.here() - 1;
@@ -2651,7 +2646,7 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
         }
         return;
     }
-    if (inRun || (i > 0 && batched(block, i - 1) && endsRun(block, i))) {
+    if (info.batched || (i > 0 && joined(i - 1))) {
         // The check adds the run's cycles to the instruction's own, in one step when those are set last on every way
         // through, which a condition's two ways aren't
         uint32_t *last = e.here() - 1;
@@ -2683,7 +2678,7 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
         block->links.push_back({ e.here(), target | 1, nullptr, sameLine(target) });
         e.b(codeDispatch);
     }
-    else if (!block->thumb && native && nativeKind(op, arm7) == NK_BRANCH) {
+    else if (!block->thumb && native && info.kind == NK_BRANCH) {
         uint32_t *same = nullptr;
         if ((op >> 28) != 0xE) {
             e.lwz(4, offPc, R_ARM);
@@ -2696,11 +2691,11 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
         e.b(codeDispatch);
         if (same) e.patchBc(same);
     }
-    else if (!block->thumb && native && nativeKind(op, arm7) == NK_BLX) {
+    else if (!block->thumb && native && info.kind == NK_BLX) {
         block->links.push_back({ e.here(), blxTarget(op, pc) | 1, nullptr, false });
         e.b(codeDispatch);
     }
-    else if (!block->thumb && native && nativeKind(op, arm7) == NK_MSR && (op & 0x00410000) == 0x00010000 &&
+    else if (!block->thumb && native && info.kind == NK_MSR && (op & 0x00410000) == 0x00010000 &&
             i + 1 < block->instrs.size()) {
         // An MSR that switched to THUMB goes on through the dispatcher, which finds the next instruction as THUMB
         e.lwz(4, offCpsr, R_ARM);
@@ -2717,7 +2712,7 @@ void Jit::emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool 
 
         // A return can also go to THUMB at the address that's next here
         uint32_t *differ = nullptr;
-        if (!block->thumb && native && nativeKind(op, arm7) == NK_ALU_PC && (op & BIT(20))) {
+        if (!block->thumb && native && info.kind == NK_ALU_PC && (op & BIT(20))) {
             differ = e.here();
             e.bne(nullptr);
             e.lwz(4, offCpsr, R_ARM);

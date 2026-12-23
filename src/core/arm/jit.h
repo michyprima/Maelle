@@ -257,6 +257,14 @@ private:
     void *codeRefresh = nullptr, *codeDispatchMiss = nullptr;
     uint32_t runCycles = 0; // Cycles of the run being generated so far that its check adds as a constant
     uint32_t pcBehind = 0; // How far the program counter register will be behind at this point in a block being generated
+    // Scratch data shared by flag analysis and code generation for the current block
+    struct EmitInfo {
+        uint32_t op;
+        uint8_t kind;
+        bool batched, thumbBranch;
+        bool native() const { return kind || thumbBranch; }
+    };
+    std::vector<EmitInfo> emitInfo;
     std::vector<uint8_t> liveFlags; // Which of N, Z, C and V are read after each instruction of the block being generated
     uint8_t flagsLive = 0xF; // The same for the instruction being generated, as bits 28 to 31 of the CPSR
     bool thumbCode = false; // Whether the block being generated is THUMB
@@ -344,15 +352,14 @@ private:
     uint32_t *condSkip(PpcEmitter &e, uint32_t cond);
     void fuseCompare(PpcEmitter &e, uint32_t op);
     void emitFusedEntries(PpcEmitter &e, JitBlock *block);
-    uint32_t armOpcode(JitBlock *block, size_t i);
+    EmitInfo analyzeInstr(JitBlock *block, size_t i);
     void findLiveFlags(JitBlock *block);
-    bool batched(JitBlock *block, size_t i);
+    bool joined(size_t i) const { return emitInfo[i].batched && emitInfo[i + 1].native(); }
     bool fetches(JitBlock *block);
     int fetchLines(JitBlock *block, size_t i, bool entry, uint32_t &address);
     void emitFetch(PpcEmitter &e, uint32_t address, int lines, uint32_t pc);
     void emitFetchPaths(PpcEmitter &e);
     void emitListStubs(PpcEmitter &e, bool keep);
-    bool endsRun(JitBlock *block, size_t i);
     void stepPc(PpcEmitter &e);
     void emitInstr(PpcEmitter &e, JitBlock *block, size_t i, uint32_t pc, bool &ok);
     void emitAlu(PpcEmitter &e, uint32_t op, uint32_t pc);
