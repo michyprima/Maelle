@@ -63,12 +63,8 @@ Cartridge::~Cartridge() {
     writeSave();
 
     // Stop loading the ROM into RAM
-    if (loadThread) {
-        stopLoad.store(true);
-        loadThread->join();
-        delete loadThread;
-        if (!romLoaded.load()) loadPercent.store(-1);
-    }
+    if (loadThread && !romLoaded.load()) loadPercent.store(-1);
+    stopRomLoad();
     if (loadFile) fclose(loadFile);
     delete[] romBlocks;
 
@@ -315,7 +311,20 @@ void Cartridge::runPrefetch() {
     }
 }
 
-bool Cartridge::startRomLoad() {
+void Cartridge::stopRomLoad() {
+    // Stop the loading thread, which can be waiting for something to read the ROM's padding
+    if (!loadThread) return;
+    {
+        std::lock_guard<std::mutex> guard(loadMutex);
+        stopLoad.store(true);
+    }
+    wantCond.notify_all();
+    loadThread->join();
+    delete loadThread;
+    loadThread = nullptr;
+}
+
+bool Cartridge::startRomLoad(size_t usedSize) {
     // Allocate memory for the whole ROM, with room for DLDI patches that run past the end, and track its blocks
     size_t blocks = (romSize + BLOCK_SIZE - 1) / BLOCK_SIZE;
     freeRom(rom);
@@ -332,6 +341,13 @@ bool Cartridge::startRomLoad() {
     for (size_t i = 0; i < blocks; i++)
         romBlocks[i].store(0);
 
+    // Leave the padding after the used part to be loaded if it's read, with room for the signature Download Play games
+    // have right after it; homebrew is loaded whole, since its DLDI drivers are patched as it's loaded
+    patchBlocks = !core->dsiMode && core->dldi.isHomebrew();
+    loadEnd = romSize;
+    if (usedSize && usedSize < loadEnd && !core->dldi.isHomebrew())
+        loadEnd = std::min(loadEnd, (usedSize + 0x1000 + LOAD_PIECE - 1) / LOAD_PIECE * LOAD_PIECE);
+
     // Hand the file over to loading, so the ROM is read from memory, and start loading it on another thread
     loadFile = romFile;
     romFile = nullptr;
@@ -346,7 +362,6 @@ bool Cartridge::startRomLoad() {
     }
 
     // When streaming, the game starts right away, so load the start of the ROM, which has the header and secure area
-    patchBlocks = !core->dsiMode && core->dldi.isHomebrew();
     loadRomBlocks(0, std::min<size_t>(blocks, (0x8200 + BLOCK_SIZE - 1) / BLOCK_SIZE));
     loadThread = new WorkerThread(WorkerThread::CORE_2, &Cartridge::runRomLoad, this);
     return true;
@@ -354,7 +369,9 @@ bool Cartridge::startRomLoad() {
 
 void Cartridge::freeKeptRom(KeptRom &kept) {
     freeRom(kept.data);
+    delete[] kept.blocks;
     kept.data = nullptr;
+    kept.blocks = nullptr;
 }
 
 void Cartridge::dropKeptRoms(std::string ndsPath, std::string gbaPath) {
@@ -364,10 +381,17 @@ void Cartridge::dropKeptRoms(std::string ndsPath, std::string gbaPath) {
 }
 
 void Cartridge::keepRom() {
-    // Hand over a fully loaded ROM for the next core, with no loading progress left to show
+    // Hand over a loaded ROM for the next core, with no loading progress left to show
     if (!rom || romFd != -1 || !romLoaded.load(std::memory_order_acquire)) return;
     KeptRom &kept = keptRoms[this == &core->cartridgeGba];
     freeKeptRom(kept);
+    stopRomLoad();
+    if (loadEnd < (size_t)romSize) {
+        // Some of the padding may not be loaded, so hand over what is
+        kept.blocks = romBlocks;
+        kept.loadEnd = loadEnd;
+        romBlocks = nullptr;
+    }
     kept.path = romPath;
     kept.data = rom;
     kept.size = romSize;
@@ -392,6 +416,17 @@ bool Cartridge::takeKeptRom() {
     romBufSize = romSize;
     kept.data = nullptr;
     if (kept.dldiPatched) core->dldi.setPatched();
+    if (kept.blocks) {
+        // Keep the file for the padding that isn't loaded yet
+        romBlocks = kept.blocks;
+        loadEnd = kept.loadEnd;
+        kept.blocks = nullptr;
+        loadFile = romFile;
+        romFile = nullptr;
+        setRomLoaded();
+        loadThread = new WorkerThread(WorkerThread::CORE_2, &Cartridge::runRomLoad, this);
+        return true;
+    }
     {
         std::lock_guard<FileLock> guard(fileLock());
         fclose(romFile);
@@ -413,7 +448,8 @@ void Cartridge::waitRomLoad() {
 
 void Cartridge::ensureLoaded(size_t offset, size_t size) {
     // Make sure part of a ROM that's being loaded into RAM is there, loading blocks that aren't from file
-    if (!romBlocks || romLoaded.load(std::memory_order_acquire)) return;
+    // Once it's loaded, only the padding after its used part can be missing
+    if (!romBlocks || (offset + size <= loadEnd && romLoaded.load(std::memory_order_acquire))) return;
     size_t end = std::min(offset + size, (size_t)romSize);
     for (size_t block = offset / BLOCK_SIZE; block * BLOCK_SIZE < end; block++) {
         if (romBlocks[block].load(std::memory_order_acquire) == 2) continue;
@@ -423,6 +459,7 @@ void Cartridge::ensureLoaded(size_t offset, size_t size) {
         std::unique_lock<std::mutex> lock(loadMutex);
         loadWant = block;
         loadWantEnd = (end + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        wantCond.notify_all();
         loadCond.wait(lock, [&] { return romBlocks[block].load(std::memory_order_acquire) == 2; });
         loadWant = size_t(-1);
         HB_SET(HB_ROM_WAIT_BLOCK, 0);
@@ -448,28 +485,44 @@ void Cartridge::loadRomBlocks(size_t first, size_t count) {
     }
     for (size_t i = first; i < first + count; i++)
         romBlocks[i].store(2, std::memory_order_release);
-    blocksLoaded += count;
-    loadPercent.store(blocksLoaded * 100 / ((romSize + BLOCK_SIZE - 1) / BLOCK_SIZE));
+    if (romLoaded.load(std::memory_order_relaxed)) return;
+    size_t loadBlocks = (loadEnd + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    blocksLoaded += std::min(first + count, loadBlocks) - std::min(first, loadBlocks);
+    loadPercent.store(blocksLoaded * 100 / loadBlocks);
 }
 
 void Cartridge::runRomLoad() {
-    // Own all file reads after startup, loading urgent blocks before continuing the full-ROM scan
+    // Own all file reads after startup, loading urgent blocks before continuing the scan of the ROM's used part, and
+    // then waiting for reads of the padding after it
     size_t blocks = (romSize + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    for (size_t block = 0; block < blocks && !stopLoad.load();) {
+    size_t loadBlocks = (loadEnd + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    for (size_t block = 0; !stopLoad.load();) {
         HB_SET(HB_ROM_LOAD_STAGE, 1);
         size_t first, count = 1;
         {
-            std::lock_guard<std::mutex> guard(loadMutex);
+            std::unique_lock<std::mutex> lock(loadMutex);
             // Batch the requested range (e.g. the ARM9 binary), but keep background reads short so
             // a new request doesn't wait behind a large read. Homebrew patches need the small scratch buffer.
             bool urgent = loadWant < blocks && romBlocks[loadWant].load(std::memory_order_acquire) != 2;
             if (!urgent) {
-                while (block < blocks && romBlocks[block].load(std::memory_order_acquire) == 2) block++;
-                if (block == blocks) break;
+                while (block < loadBlocks && romBlocks[block].load(std::memory_order_acquire) == 2) block++;
+                if (block == loadBlocks) {
+                    if (!romLoaded.load()) {
+                        lock.unlock();
+                        finishRomLoad();
+                    }
+                    else if (!stopLoad.load()) {
+                        wantCond.wait(lock);
+                    }
+                    if (!loadFile) return;
+                    continue;
+                }
             }
             first = urgent ? loadWant : block;
             size_t limit = urgent && !patchBlocks ? LOAD_PIECE / BLOCK_SIZE : STREAM_BLOCKS;
-            size_t end = std::min(first + limit, urgent ? loadWantEnd : blocks);
+            size_t end = std::min(first + limit, urgent ? loadWantEnd : loadBlocks);
+            // Something that reads one part of the padding likely reads on, so load some more of it at once
+            if (first >= loadBlocks) end = std::min(std::max(end, first + STREAM_BLOCKS), blocks);
             while (first + count < end && romBlocks[first + count].load(std::memory_order_acquire) == 0)
                 count++;
             if (!urgent) block += count;
@@ -486,21 +539,19 @@ void Cartridge::runRomLoad() {
         }
         HB_SET(HB_ROM_LOAD_BLOCK, block);
     }
-
-    // Every claimed read has completed on this worker, so no other thread can still be using the file
-    if (!stopLoad.load()) finishRomLoad();
 }
 
 void Cartridge::runFullLoad() {
-    // Nothing reads the ROM until it's all loaded, so read it straight into place, in pieces as large as reading gets
-    // faster for while still being able to stop; patches can read and write a little past the end of the ROM
-    const size_t romEnd = romSize, pieceSize = 0x100000, lookahead = 0x100;
-    memset(&rom[romEnd], 0xFF, lookahead);
+    // Nothing reads the ROM until its used part is loaded, so read that straight into place, in pieces as large as
+    // reading gets faster for while still being able to stop; patches, which are only for ROMs that are loaded whole,
+    // can read and write a little past the end of the ROM
+    const size_t romEnd = loadEnd, pieceSize = LOAD_PIECE, lookahead = 0x100;
+    memset(&rom[romSize], 0xFF, lookahead);
     size_t scanned = 0;
     for (size_t pos = 0; pos < romEnd && !stopLoad.load(); pos += pieceSize) {
         HB_SET(HB_ROM_LOAD_STAGE, 2);
         size_t end = std::min(pos + pieceSize, romEnd);
-        readRomFile(loadFile, &rom[pos], pos, end - pos);
+        readRomFile(loadFile, &rom[pos], pos, end - pos, &loadPosition);
 
         // Patch what's been read, leaving the end for the next piece in case a driver continues there
         size_t patchEnd = (end == romEnd) ? end : end - lookahead;
@@ -508,26 +559,33 @@ void Cartridge::runFullLoad() {
             core->dldi.patchRom(&rom[scanned], scanned, patchEnd - scanned);
         scanned = patchEnd;
         loadPercent.store(uint64_t(end) * 100 / romEnd);
+        for (size_t i = pos / BLOCK_SIZE; i * BLOCK_SIZE < end; i++)
+            romBlocks[i].store(2, std::memory_order_release);
         HB_SET(HB_ROM_LOAD_BLOCK, end / BLOCK_SIZE);
     }
-    if (!stopLoad.load()) finishRomLoad();
+
+    // Finish loading, and stay for reads of the padding if there is any
+    runRomLoad();
 }
 
 void Cartridge::finishRomLoad() {
+    // Every claimed read has completed on this worker, so no other thread can still be using the file, which is only
+    // needed further if there's padding left to load
     HB_SET(HB_ROM_LOAD_STAGE, 5);
-    {
+    if (loadEnd == (size_t)romSize) {
         std::lock_guard<FileLock> guard(fileLock());
         fclose(loadFile);
+        loadFile = nullptr;
     }
-    loadFile = nullptr;
     romLoaded.store(true, std::memory_order_release);
     HB_SET(HB_ROM_LOAD_STAGE, 6);
 #ifdef ROM_LOAD_TEST
     // Log how long the load took
-    if (FILE *log = fopen((Settings::basePath + "/romload.txt").c_str(), "w")) {
-        uint64_t us = OSTicksToMicroseconds(OSGetSystemTime() - loadStart);
-        fprintf(log, "Keep ROM in RAM = %d: %.2f s for %d bytes, %.2f MB/s\n", Settings::romInRam, us / 1000000.0, romSize,
-            romSize / 1048576.0 / (us / 1000000.0));
+    uint64_t us = OSTicksToMicroseconds(OSGetSystemTime() - loadStart);
+    std::lock_guard<FileLock> guard(fileLock());
+    if (FILE *log = fopen((Settings::basePath + "/romload.txt").c_str(), "a")) {
+        fprintf(log, "Keep ROM in RAM = %d: %.2f s for %u of %d bytes, %.2f MB/s\n", Settings::romInRam, us / 1000000.0,
+            unsigned(loadEnd), romSize, loadEnd / 1048576.0 / (us / 1000000.0));
         fclose(log);
     }
 #endif
@@ -612,10 +670,8 @@ void Cartridge::writeSave() {
 }
 
 void Cartridge::trimRom() {
-    // Wait for a ROM that's being loaded into RAM to be fully loaded
-    SpinWait spin;
-    while (romBlocks && !romLoaded.load())
-        spin.pause();
+    // Load all of a ROM that's being loaded into RAM, with its padding
+    ensureLoaded(0, romSize);
 
     // Starting from the end, reduce the ROM size until a non-filler word is found
     int newSize;
@@ -780,7 +836,7 @@ bool CartridgeNds::loadRom() {
 
     // Only patch DLDI drivers in homebrew, which melonDS tells by an ARM9 binary before the secure area's end or a
     // game code of ####, before anything is read that could be patched
-    uint8_t header[0x24];
+    uint8_t header[0x214];
     readRomFile(romFile, header, 0, sizeof(header));
     core->dldi.setHomebrew(U8TO32(header, 0x20) < 0x4000 || !memcmp(&header[0x0C], "####", 4));
 
@@ -790,7 +846,9 @@ bool CartridgeNds::loadRom() {
     else if (Settings::romInRam) {
         // Load the ROM into RAM on another thread, or fall back to reading from file if there isn't room
         // With streaming, the game starts right away and reads load what they need first; otherwise, wait for it all
-        if (!startRomLoad()) {
+        // The header has the size of the used part, and another that includes the DSi area
+        bool dsi = core->dsiMode && (header[0x12] & BIT(1));
+        if (!startRomLoad(U8TO32(header, dsi ? 0x210 : 0x80))) {
             ramFallback.store(true);
             loadRomSection(0, 0x5000);
         }

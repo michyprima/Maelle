@@ -96,7 +96,7 @@ protected:
     void loadRomSection(size_t offset, size_t size);
     void setRomLoaded() { romLoaded.store(true, std::memory_order_release); }
     bool takeKeptRom();
-    bool startRomLoad();
+    bool startRomLoad(size_t usedSize);
     void readRomFile(FILE *file, uint8_t *data, size_t offset, size_t size, size_t *position = nullptr);
     void waitRomLoad();
     void ensureLoaded(size_t offset, size_t size);
@@ -105,13 +105,15 @@ private:
     std::string romPath, savePath;
     int romFd = -1, saveFd = -1;
 
-    // A fully loaded ROM handed over by the last core, so restarting doesn't read it from file again
+    // A loaded ROM handed over by the last core, so restarting doesn't read it from file again
     // NDS and GBA ROMs each have a place, and what a ROM looks like once loaded only depends on the DSi mode
     struct KeptRom {
         std::string path;
         uint8_t *data = nullptr;
         int size = 0;
         bool dsiMode = false, dldiPatched = false;
+        std::atomic<uint8_t> *blocks = nullptr; // Which blocks are loaded, if the padding after loadEnd isn't all there
+        size_t loadEnd = 0;
     };
 
     static KeptRom keptRoms[2];
@@ -147,8 +149,10 @@ private:
 
     // One worker owns ROM file reads, prioritizing missing blocks requested by the emulator before preloading ahead
     // Reads of loaded blocks need no lock, and the file is closed once the entire ROM is loaded
+    // The padding after a ROM's used part is only loaded if something reads it, so the worker then stays for that
     std::atomic<uint8_t> *romBlocks = nullptr; // For each block: 0 = not loaded, 1 = loading, 2 = loaded
-    std::atomic<bool> romLoaded{false}, stopLoad{false};
+    std::atomic<bool> romLoaded{false}, stopLoad{false}; // The ROM counts as loaded once it is up to loadEnd
+    size_t loadEnd = 0; // Where loading ahead stops, at the start of a block or the end of the ROM
     size_t blocksLoaded = 0; // Only changed by the loading thread, once it's started
     static constexpr size_t LOAD_PIECE = 0x100000;
     static constexpr size_t STREAM_BLOCKS = PREFETCH_BLOCKS * 2;
@@ -156,7 +160,7 @@ private:
     bool patchBlocks = false;
     size_t loadPosition = size_t(-1);
     std::mutex loadMutex;
-    std::condition_variable loadCond;
+    std::condition_variable loadCond, wantCond; // Signaled when blocks are loaded, and when the worker has work
     FILE *loadFile = nullptr;
     WorkerThread *loadThread = nullptr;
 #ifdef ROM_LOAD_TEST
@@ -167,6 +171,7 @@ private:
     void loadRomBlocks(size_t first, size_t count);
     void runRomLoad();
     void runFullLoad();
+    void stopRomLoad();
     void finishRomLoad();
     int findChunk(uint32_t index);
     int claimChunk(uint32_t index);

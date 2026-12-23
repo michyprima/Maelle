@@ -275,6 +275,15 @@ every rate and data format through NDMA mode 0xC, the order of samples in each w
 an overrun, clearing it, the interrupt modes, NDMA starting late and stopping, and save states. Any small ROM will do, since
 it isn't run. It runs in DSi mode, so the folder needs a NAND. The expected values come from GBATEK, not a real DSi.
 
+## Loading ROMs into RAM
+
+`romload.sh <DS ROM> <system files folder>` checks loading ROMs into RAM with the padding after their used part left for when
+it's read, on the Mac, and prints how many checks passed: what gets loaded for the size in the header, reads all over the ROM
+against the file, with marks in the padding, while streaming and after, restarts keeping what was loaded, stopping early,
+sizes in the header that can't be right, and homebrew being loaded whole. It changes a copy of the ROM, which needs at least
+4 MB of padding; a DSi-enhanced one like Korg DS-10+ checks the DSi's size too.
+`JIT_TEST_CFLAGS="-fsanitize=thread -g"`, with its own `JIT_TEST_GAME_BUILD`, checks the threads.
+
 ## DSi SD card and NAND
 
 `sdmmc.sh <DS ROM> <system files folder>` checks what the DSi's SD/MMC controller reports about its cards, on the Mac with
