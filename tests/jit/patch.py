@@ -133,7 +133,7 @@ MUTATIONS = [
     ('case 0x9: return 0xE2700000 | (rs << 16) | (rd << 12);', 'case 0x9: return 0xE2600000 | (rs << 16) | (rd << 12);'), # 6: NEG sets no flags
     ('        e.call(codeRefresh);\n        e.lwz(0, 20, 1);\n        e.mtlr(0);\n        e.addi(1, 1, 16);\n        e.blr();\n    }\n}', '        e.lwz(0, 20, 1);\n        e.mtlr(0);\n        e.addi(1, 1, 16);\n        e.blr();\n    }\n}'), # 7: memory slow path doesn't refresh
     ('        if (load) e.mr(8, 3);\n', ''), # 8: memory slow path loses a loaded value
-    ('e.loadConst(R_PC, pc - host->entriesBehind[index]);', 'e.loadConst(R_PC, pc);'), # 9: mid-block entry has the wrong PC
+    ('e.loadConst(R_PC, pc - entry.pcBehind);', 'e.loadConst(R_PC, pc);'), # 9: mid-block entry has the wrong PC
     ('block->links.push_back({ e.here(), target | thumbCond, nullptr, sameLine(target) });', 'block->links.push_back({ e.here(), target, nullptr, sameLine(target) });'), # 10: THUMB branch links to ARM
     ('    e.stw(3, offCycles, R_ARM);\n    e.stw(R_CYCLES, 0, R_GLOBAL);\n', '    e.stw(3, offCycles, R_ARM);\n'), # 11: a stop doesn't save the time
     ('    stepPc(e);\n    e.call(codePost[postHalf(block)][!memoryPc]);', '    e.call(codePost[postHalf(block)][!memoryPc]);'), # 12: the PC is stale at a check
@@ -192,7 +192,7 @@ MUTATIONS = [
     ('bool setFlags = flags && (flagsLive & (FLAG_N | FLAG_Z));', 'bool setFlags = flags && !(flagsLive & (FLAG_N | FLAG_Z));'), # 65: A multiply sets flags only when nothing reads them
     ('e.li(3, flags ? 4 : 2);', 'e.li(3, setFlags ? 4 : 2);'), # 66: A multiply whose flags aren't read is quicker on the ARM9
     ('e.li(3, flags ? 5 : 3);', 'e.li(3, setFlags ? 5 : 3);'), # 67: A long multiply whose flags aren't read is quicker on the ARM9
-    ("    if (host->entriesCycles[index]) e.li(R_BATCH, -int(host->entriesCycles[index])); // What the run's check adds for before here\n", ''), # 68: An entry into the middle of a run counts the cycles before it too
+    ("    if (entry.cycles) e.li(R_BATCH, -int(entry.cycles)); // What the run's check adds for before here\n", ''), # 68: An entry into the middle of a run counts the cycles before it too
     ('            if (runCycles) e.addi(3, 3, runCycles);\n', ''), # 69: A run's cycles are lost when its check follows a condition
     ('e.addi(3, R_BATCH, 3 + runCycles);', 'e.addi(3, R_BATCH, 3);'), # 70: A conditional branch that's taken loses the cycles of the run before it
     ('e.addi(3, R_BATCH, 1 + runCycles);', 'e.addi(3, R_BATCH, 1);'), # 71: A conditional branch that isn't taken loses the cycles of the run before it

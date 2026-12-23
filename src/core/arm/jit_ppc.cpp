@@ -1548,8 +1548,8 @@ void Jit::emitFusedEntries(PpcEmitter &e, JitBlock *block) {
         e.call(codeCond[cond >> 1]);
         if (skip == fused[cond].skip) e.cror(fused[cond].bit, bit, bit);
         else e.crnor(fused[cond].bit, bit, bit);
-        e.b(codePtr + block->entries[index]);
-        block->entries[index] = offset;
+        e.b(codePtr + block->entries[index].offset);
+        block->entries[index].offset = offset;
     }
     fusedEntries.clear();
 }
@@ -2785,11 +2785,7 @@ void *Jit::generate(JitBlock *block) {
     uint32_t step = block->thumb ? 2 : 4;
     uint32_t pc = block->address + step * 2;
     block->entries.clear();
-    block->entriesBehind.clear();
-    block->entriesCycles.clear();
     block->entries.reserve(block->instrs.size());
-    block->entriesBehind.reserve(block->instrs.size());
-    block->entriesCycles.reserve(block->instrs.size());
     runCycles = 0;
     pcBehind = 0;
     thumbCode = block->thumb;
@@ -2822,9 +2818,7 @@ void *Jit::generate(JitBlock *block) {
         e.cmpwi(4, -1);
         misses.push_back(e.here());
         e.bne(nullptr);
-        block->entries.push_back((uint8_t*)e.here() - codePtr);
-        block->entriesBehind.push_back(0);
-        block->entriesCycles.push_back(0);
+        block->entries.push_back({ uint32_t((uint8_t*)e.here() - codePtr), 0, 0 });
         for (int v = 0; v < block->variantCount && ok; v++) {
             uint32_t op = block->variants[v];
             e.loadConst(4, addrReadMap + (block->address >> 12) * 4);
@@ -2858,9 +2852,7 @@ void *Jit::generate(JitBlock *block) {
     if (!block->guard) e.loadConst(R_PC, pc);
     for (size_t i = 0; i < block->instrs.size() && ok && !block->guard; i++, pc += step) {
         if (i > 0) pcBehind += step;
-        block->entries.push_back((uint8_t*)e.here() - codePtr);
-        block->entriesBehind.push_back(pcBehind);
-        block->entriesCycles.push_back(runCycles);
+        block->entries.push_back({ uint32_t((uint8_t*)e.here() - codePtr), uint16_t(pcBehind), uint16_t(runCycles) });
         if (i > 0 && (lines = fetchLines(block, i, false, address))) emitFetch(e, address, lines, 0);
         emitInstr(e, block, i, pc, ok);
 
@@ -2932,9 +2924,10 @@ void *Jit::generateEntry(JitBlock *block, JitBlock *host, size_t index) {
     if (lines) emitFetch(e, address, lines, pc);
     block->afterFetch = (lines == 1) ? (uint8_t*)e.here() - codePtr : 0;
     emitPollSkip(e, host, index);
-    e.loadConst(R_PC, pc - host->entriesBehind[index]);
-    if (host->entriesCycles[index]) e.li(R_BATCH, -int(host->entriesCycles[index])); // What the run's check adds for before here
-    e.b((uint8_t*)host->code + host->entries[index]);
+    const JitBlock::Entry &entry = host->entries[index];
+    e.loadConst(R_PC, pc - entry.pcBehind);
+    if (entry.cycles) e.li(R_BATCH, -int(entry.cycles)); // What the run's check adds for before here
+    e.b((uint8_t*)host->code + entry.offset);
     emitFetchPaths(e);
     uint8_t *code = codePtr;
     size_t size = (uint8_t*)e.here() - code;

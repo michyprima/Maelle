@@ -109,9 +109,12 @@ struct JitBlock {
     int index; // Position in the block lookup table
     std::vector<JitInstr> instrs;
     void *code = nullptr; // Generated host code, or null to use the portable executor
-    std::vector<uint32_t> entries; // Offsets in the code where each instruction starts
-    std::vector<uint8_t> entriesBehind; // How far the program counter register is behind at each of those
-    std::vector<uint16_t> entriesCycles; // Cycles of the run each of those is in that are counted before it
+    struct Entry {
+        uint32_t offset; // Where the instruction starts in the generated code
+        uint16_t pcBehind; // How far the program counter register is behind here
+        uint16_t cycles; // Earlier cycles included in the run's cycle check
+    };
+    std::vector<Entry> entries;
     std::vector<JitLink> links; // Jumps from this block's code to other blocks
     std::vector<std::pair<JitBlock*, uint32_t*>> incoming; // Linked jumps to this block, and their blocks
     int linkedPos = -1; // Position in the list of blocks with linked jumps, or -1 if it's not there
