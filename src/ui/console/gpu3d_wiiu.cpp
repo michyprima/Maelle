@@ -539,6 +539,7 @@ bool Gpu3DWiiU::init() {
 
         // The assembler can only enable the red channel of a second output, so enable all of them here
         if (i < 4 || i == 7 || i == 9 || i == 10 || i == 12) groups[i].pixelShader->regs.cb_shader_mask = 0xFF;
+        if (i == 4) groups[i].pixelShader->regs.cb_shader_mask = 0x1F; // Edge marking only changes the coverage, in red
     }
     if (!WHBGfxLoadGFDShaderGroup(&markGroup, 0, gpu3d_mark_gsh)) return false;
     WHBGfxInitShaderAttribute(&markGroup, "position", 0, offsetof(GpuVertex, pos), GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32);
@@ -1446,12 +1447,14 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
     }
 
     if (gpuEdges) {
-        // Set the edge colors, blended in halfway with anti-aliasing, which softens marked edges
+        // Set the edge colors, blended in halfway with anti-aliasing, which softens marked edges. The DS blends them with
+        // what's behind, which its anti-aliasing pass does here, so they're written whole for that. The other modes
+        // don't have that pass, and blend them with the edge's own polygon instead
         uint32_t *texels = (uint32_t*)edgeTexture.surface.image;
         for (int i = 0; i < 8; i++) {
             uint16_t color = renderer->getEdgeColor(i);
             texels[i] = ((((color >> 0) & 0x1F) * 255 / 31) << 24) | ((((color >> 5) & 0x1F) * 255 / 31) << 16) |
-                ((((color >> 10) & 0x1F) * 255 / 31) << 8) | ((disp3DCnt & BIT(4)) ? 0x80 : 0xFF);
+                ((((color >> 10) & 0x1F) * 255 / 31) << 8) | (((disp3DCnt & BIT(4)) && !dsAntiAlias) ? 0x80 : 0xFF);
         }
     }
 
@@ -3288,8 +3291,12 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 GX2SetStencilMask(0x80, 0, 0x80, 0x80, 0, 0x80);
                 GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
                 GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x01, FALSE, TRUE);
-                GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS,
-                    NO_CHANNELS, NO_CHANNELS);
+                // Marked pixels get a mark in place of their coverage too, for anti-aliasing to blend them halfway with
+                // what's behind, and to not take them as what's behind others, which left dark dots next to them.
+                // This pass reads those as it writes them, but only the ID, flags and depth, which stay the same
+                GX2SetColorBuffer(&attribTarget1, GX2_RENDER_TARGET_1);
+                GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, dsAntiAlias ? GX2_CHANNEL_MASK_R : NO_CHANNELS,
+                    NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS, NO_CHANNELS);
                 GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, QUAD, 1);
                 HB_LAP(HB_GPU_PASS_EDGE_US);
             }
@@ -3373,7 +3380,7 @@ void Gpu3DWiiU::renderFrame(Gpu3DRenderer *renderer) {
                 // surface so every neighbor lookup still sees the original colors.
                 GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
                     frameColor.surface.image, frameColor.surface.imageSize);
-                if (!gpuEdges && !fog)
+                if (gpuEdges || !fog)
                     GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE),
                         attribTarget1.surface.image, attribTarget1.surface.imageSize);
                 packed = !tiled;

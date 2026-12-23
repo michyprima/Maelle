@@ -28,68 +28,80 @@
 ; Read all five depths and the center color, then sample only the farthest
 ; neighbor's color. Match gpu3d_aa's tie order: right, left, down, up.
 ; Blend when that neighbor is farther than the depth margin. A transparent
-; neighbor changes only alpha. Round to bytes before exporting so both the UI
+; neighbor changes only alpha.
+; A fraction above those coverage gives, up to 0.984375, marks an outline from edge marking: it counts as half covered,
+; and isn't taken as the color behind another pixel, which keeps its own color instead.
+; Round to bytes before exporting so both the UI
 ; and the native copy can take the upper six bits of each channel.
-00 TEX: ADDR(96) CNT(6) VALID_PIX
+00 TEX: ADDR(112) CNT(6) VALID_PIX
     0  SAMPLE R3, R0.xy00, t0, s0
     1  SAMPLE R4, R1.xy00, t0, s0
     2  SAMPLE R5, R1.zw00, t0, s0
     3  SAMPLE R6, R2.xy00, t0, s0
     4  SAMPLE R7, R2.zw00, t0, s0
     5  SAMPLE R12, R0.xy00, t1, s1
-01 ALU: ADDR(32) CNT(20)
+01 ALU: ADDR(32) CNT(31)
     6  x: MUL R18.x, R3.x, C1.x
        y: ADD R14.y, R5.y, -R4.y
     7  x: FRACT R18.x, R18.x
        y: CNDGT R8.y, R14.y, R1.w, R1.y
+       z: CNDGT R8.z, R14.y, R5.x, R4.x
     8  x: CNDGT R8.x, R14.y, R1.z, R1.x
     9  y: ADD R14.y, R7.y, -R6.y
    10  x: MULADD R18.x, R18.x, (0xBF820821, -1.015873f).x, 1.0f
        z: MAX R14.z, R6.y, R7.y
    11  x: CNDGT R9.x, R14.y, R2.z, R2.x
        y: CNDGT R9.y, R14.y, R2.w, R2.y
-   12  x: MAX R14.x, R4.y, R5.y
+       w: SETGT R18.w, R18.x, (0xBB800000, -0.00390625f).x
+   12  z: CNDGT R9.z, R14.y, R7.x, R6.x
+   13  x: MAX R14.x, R4.y, R5.y
        y: SETGT R17.y, 1.0f, R18.x
-   13  x: MAX R14.x, R14.x, R14.z
+   14  x: MAX R14.x, R14.x, R14.z
        y: ADD R14.y, R14.z, -R14.x
+       z: CNDE R18.z, R18.w, 0.5f, R18.x
        w: MULADD R14.w, R3.y, C0.x, C0.y
-   14  x: CNDGT R8.x, R14.y, R9.x, R8.x
+   15  x: CNDGT R8.x, R14.y, R9.x, R8.x
        y: CNDGT R8.y, R14.y, R9.y, R8.y
-   15  x: SETGT R17.x, R14.x, R14.w
-   16  x: MUL R17.x, R17.x, R17.y
-02 TEX: ADDR(108) CNT(1) VALID_PIX
-   17  SAMPLE R13, R8.xy00, t1, s1
-03 ALU: ADDR(52) CNT(37)
-   18  y: ADD R16.y, R12.y, -R13.y
+       z: CNDGT R8.z, R14.y, R9.z, R8.z
+   16  x: SETGT R17.x, R14.x, R14.w
+       z: MUL R8.z, R8.z, C1.x
+   17  x: MUL R17.x, R17.x, R17.y
+       z: FRACT R8.z, R8.z
+   18  z: SETGT R8.z, R8.z, (0x3F7D0000, 0.98828125f).x
+   19  x: CNDE R17.x, R8.z, R17.x, 0.0f
+02 TEX: ADDR(124) CNT(1) VALID_PIX
+   20  SAMPLE R13, R8.xy00, t1, s1
+03 ALU: ADDR(63) CNT(37)
+   21  y: ADD R16.y, R12.y, -R13.y
        z: ADD R16.z, R12.z, -R13.z
-   19  y: MULADD R16.y, R16.y, R18.x, R13.y
-       z: MULADD R16.z, R16.z, R18.x, R13.z
+   22  y: MULADD R16.y, R16.y, R18.z, R13.y
+       z: MULADD R16.z, R16.z, R18.z, R13.z
        w: MAX R16.w, R12.w, R13.w
-   20  x: ADD R16.x, R12.x, -R13.x
+   23  x: ADD R16.x, R12.x, -R13.x
        y: CNDE R16.y, R13.w, R12.y, R16.y
        z: CNDE R16.z, R13.w, R12.z, R16.z
-   21  x: MULADD R16.x, R16.x, R18.x, R13.x
-       w: CNDE R16.w, R13.w, R18.x, R16.w
-   22  x: CNDE R16.x, R13.w, R12.x, R16.x
+   24  x: MULADD R16.x, R16.x, R18.z, R13.x
+       w: CNDE R16.w, R13.w, R18.z, R16.w
+   25  x: CNDE R16.x, R13.w, R12.x, R16.x
        y: CNDE R16.y, R17.x, R12.y, R16.y
        z: CNDE R16.z, R17.x, R12.z, R16.z
        w: CNDE R16.w, R17.x, R12.w, R16.w
-   23  x: CNDE R16.x, R17.x, R12.x, R16.x
+   26  x: CNDE R16.x, R17.x, R12.x, R16.x
        y: MUL R19.y, R16.y, (0x437F0000, 255.0f).x
        z: MUL R19.z, R16.z, (0x437F0000, 255.0f).y
        w: MUL R19.w, R16.w, (0x437F0000, 255.0f).z
-   24  x: MUL R19.x, R16.x, (0x437F0000, 255.0f).x
+   27  x: MUL R19.x, R16.x, (0x437F0000, 255.0f).x
        y: ADD R19.y, R19.y, 0.5f
        z: ADD R19.z, R19.z, 0.5f
        w: ADD R19.w, R19.w, 0.5f
-   25  x: ADD R19.x, R19.x, 0.5f
+   28  x: ADD R19.x, R19.x, 0.5f
        y: FLOOR R19.y, R19.y
        z: FLOOR R19.z, R19.z
        w: FLOOR R19.w, R19.w
-   26  x: FLOOR R19.x, R19.x
+   29  x: FLOOR R19.x, R19.x
        y: MUL R19.y, R19.y, (0x3B808081, 0.003921569f).x
        z: MUL R19.z, R19.z, (0x3B808081, 0.003921569f).y
        w: MUL R19.w, R19.w, (0x3B808081, 0.003921569f).z
-   27  x: MUL R19.x, R19.x, (0x3B808081, 0.003921569f).x
+   30  x: MUL R19.x, R19.x, (0x3B808081, 0.003921569f).x
 04 EXP_DONE: PIX0, R19
 END_OF_PROGRAM

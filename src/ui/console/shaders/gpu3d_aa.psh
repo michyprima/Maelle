@@ -28,11 +28,14 @@
 ; fraction of the ID and flags, which is scaled back by C1.x; depths are only compared, so they can stay encoded. A partly covered
 ; pixel is blended with the color behind it, which is taken from the farthest neighbor, if that's further than its
 ; own depth times C0.x plus C0.y, like edge marking; if that color is transparent, only the alpha is set to the
-; coverage, like on the DS. Other pixels keep their color, since this writes every pixel to a new buffer. Like the
+; coverage, like on the DS.
+; A fraction above those coverage gives, up to 0.984375, marks an outline from edge marking: it counts as half covered,
+; and isn't taken as the color behind another pixel, which keeps its own color instead.
+; Other pixels keep their color, since this writes every pixel to a new buffer. Like the
 ; packing shader, it writes each color as the 2D engine's 3D pixel, saving a pass over the screen. Rounding to a byte
 ; and dropping the two low bits gives floor((255 * color + 0.5) / 4). Scaling both constants by 1/4 is exact and
 ; saves a round of arithmetic. Instructions are grouped by the rules in README.md, which the assembler doesn't check.
-00 TEX: ADDR(112) CNT(10) VALID_PIX
+00 TEX: ADDR(128) CNT(10) VALID_PIX
     0  SAMPLE R3, R0.xy00, t0, s0
     1  SAMPLE R4, R1.xy00, t0, s0
     2  SAMPLE R5, R1.zw00, t0, s0
@@ -43,7 +46,7 @@
     7  SAMPLE R10, R2.xy00, t1, s1
     8  SAMPLE R11, R2.zw00, t1, s1
     9  SAMPLE R12, R0.xy00, t1, s1
-01 ALU: ADDR(32) CNT(79)
+01 ALU: ADDR(32) CNT(90)
    10  x: MUL R18.x, R3.x, C1.x
        y: ADD R14.y, R5.y, -R4.y
    11  x: FRACT R18.x, R18.x
@@ -52,63 +55,72 @@
        w: CNDGT R13.w, R14.y, R9.w, R8.w
    12  x: MULADD R18.x, R18.x, (0xBF820821, -1.015873f).x, 1.0f
        z: MAX R14.z, R6.y, R7.y
-   13  x: CNDGT R13.x, R14.y, R9.x, R8.x
-   14  x: MAX R14.x, R4.y, R5.y
+   13  z: CNDGT R22.z, R14.y, R5.x, R4.x
+   14  x: CNDGT R13.x, R14.y, R9.x, R8.x
+       w: SETGT R18.w, R18.x, (0xBB800000, -0.00390625f).x
+   15  x: MAX R14.x, R4.y, R5.y
        y: SETGT R17.y, 1.0f, R18.x
-   15  x: MOV R21.x, (0x40800000, 4.0f).x
+   16  x: MOV R21.x, (0x40800000, 4.0f).x
        y: ADD R14.y, R7.y, -R6.y
-   16  x: CNDGT R15.x, R14.y, R11.x, R10.x
+   17  x: CNDGT R15.x, R14.y, R11.x, R10.x
        y: CNDGT R15.y, R14.y, R11.y, R10.y
        z: CNDGT R15.z, R14.y, R11.z, R10.z
        w: CNDGT R15.w, R14.y, R11.w, R10.w
-   17  x: MAX R14.x, R14.x, R14.z
+   18  z: CNDGT R23.z, R14.y, R7.x, R6.x
+   19  x: MAX R14.x, R14.x, R14.z
        y: ADD R14.y, R14.z, -R14.x
+       z: CNDE R18.z, R18.w, 0.5f, R18.x
        w: MULADD R14.w, R3.y, C0.x, C0.y
-   18  x: CNDGT R13.x, R14.y, R15.x, R13.x
+   20  x: CNDGT R13.x, R14.y, R15.x, R13.x
        y: CNDGT R13.y, R14.y, R15.y, R13.y
        z: CNDGT R13.z, R14.y, R15.z, R13.z
        w: CNDGT R13.w, R14.y, R15.w, R13.w
-   19  x: SETGT R17.x, R14.x, R14.w
+   21  z: CNDGT R22.z, R14.y, R23.z, R22.z
+   22  z: MUL R22.z, R22.z, C1.x
+   23  z: FRACT R22.z, R22.z
+   24  z: SETGT R22.z, R22.z, (0x3F7D0000, 0.98828125f).x
+   25  x: SETGT R17.x, R14.x, R14.w
        y: ADD R16.y, R12.y, -R13.y
        z: ADD R16.z, R12.z, -R13.z
-   20  x: MUL R17.x, R17.x, R17.y
-       y: MULADD R16.y, R16.y, R18.x, R13.y
-       z: MULADD R16.z, R16.z, R18.x, R13.z
+   26  x: MUL R17.x, R17.x, R17.y
+       y: MULADD R16.y, R16.y, R18.z, R13.y
+       z: MULADD R16.z, R16.z, R18.z, R13.z
        w: MAX R16.w, R12.w, R13.w
-   21  x: ADD R16.x, R12.x, -R13.x
+   27  x: CNDE R17.x, R22.z, R17.x, 0.0f
+   28  x: ADD R16.x, R12.x, -R13.x
        y: CNDE R16.y, R13.w, R12.y, R16.y
        z: CNDE R16.z, R13.w, R12.z, R16.z
-   22  x: MULADD R16.x, R16.x, R18.x, R13.x
-       w: CNDE R16.w, R13.w, R18.x, R16.w
-   23  x: CNDE R16.x, R13.w, R12.x, R16.x
+   29  x: MULADD R16.x, R16.x, R18.z, R13.x
+       w: CNDE R16.w, R13.w, R18.z, R16.w
+   30  x: CNDE R16.x, R13.w, R12.x, R16.x
        y: CNDE R16.y, R17.x, R12.y, R16.y
        z: CNDE R16.z, R17.x, R12.z, R16.z
        w: CNDE R16.w, R17.x, R12.w, R16.w
-   24  x: CNDE R16.x, R17.x, R12.x, R16.x
+   31  x: CNDE R16.x, R17.x, R12.x, R16.x
        y: MUL R19.y, R16.y, (0x427F0000, 63.75f).x
        z: MUL R19.z, R16.z, (0x427F0000, 63.75f).y
        w: MUL R19.w, R16.w, (0x427F0000, 63.75f).z
-   25  x: MUL R19.x, R16.x, (0x427F0000, 63.75f).x
+   32  x: MUL R19.x, R16.x, (0x427F0000, 63.75f).x
        y: ADD R19.y, R19.y, (0x3E000000, 0.125f).y
        z: ADD R19.z, R19.z, (0x3E000000, 0.125f).z
        w: ADD R19.w, R19.w, (0x3E000000, 0.125f).w
-   26  x: ADD R19.x, R19.x, (0x3E000000, 0.125f).x
+   33  x: ADD R19.x, R19.x, (0x3E000000, 0.125f).x
        y: FLOOR R19.y, R19.y
        z: FLOOR R19.z, R19.z
        w: FLOOR R19.w, R19.w
-   27  x: FLOOR R19.x, R19.x
+   34  x: FLOOR R19.x, R19.x
        y: MUL R20.y, R19.y, (0x3E800000, 0.25f).x
        z: MUL R20.z, R19.z, (0x3D800000, 0.0625f).y
-   28  x: MUL R21.x, R21.x, (0x3B808081, 0.003921569f).x
+   35  x: MUL R21.x, R21.x, (0x3B808081, 0.003921569f).x
        y: FLOOR R20.y, R20.y
        z: FLOOR R20.z, R20.z
-   29  x: MULADD R20.x, R20.y, (0xC0800000, -4.0f).x, R19.y
+   36  x: MULADD R20.x, R20.y, (0xC0800000, -4.0f).x, R19.y
        w: MULADD R20.w, R20.z, (0xC1800000, -16.0f).y, R19.z
-   30  z: MULADD R21.z, R20.w, (0x41800000, 16.0f).x, R20.y
+   37  z: MULADD R21.z, R20.w, (0x41800000, 16.0f).x, R20.y
        w: MULADD R21.w, R20.x, (0x42800000, 64.0f).y, R19.x
-   31  y: MULADD R21.y, R19.w, (0x40800000, 4.0f).x, R20.z
+   38  y: MULADD R21.y, R19.w, (0x40800000, 4.0f).x, R20.z
        z: MUL R21.z, R21.z, (0x3B808081, 0.003921569f).y
-   32  y: MUL R21.y, R21.y, (0x3B808081, 0.003921569f).x
+   39  y: MUL R21.y, R21.y, (0x3B808081, 0.003921569f).x
        w: MUL R21.w, R21.w, (0x3B808081, 0.003921569f).y
 02 EXP_DONE: PIX0, R21
 END_OF_PROGRAM
