@@ -11,8 +11,13 @@ args = sys.argv[1:]
 window = 600
 if '--window' in args:
     at = args.index('--window')
-    window = int(args[at + 1])
+    try:
+        window = int(args[at + 1])
+    except (IndexError, ValueError):
+        sys.exit('Usage: report.py <framelog.bin> [another to compare] [--window frames]')
     del args[at:at + 2]
+if window < 1:
+    sys.exit('--window must be at least 1 frame')
 if not 1 <= len(args) <= 2:
     sys.exit('Usage: report.py <framelog.bin> [another to compare] [--window frames]')
 
@@ -39,6 +44,8 @@ def load(path):
     return [(ms(f1 - w0), ms(f1 - f0), p1) for (f0, w0, _), (f1, _, p1) in zip(run, run[1:])]
 
 def describe(frames):
+    if not frames:
+        return 'nothing to measure'
     work = sorted(f[0] for f in frames)
     period = [f[1] for f in frames]
     at = lambda part: work[min(len(work) - 1, int(len(work) * part))]
@@ -55,20 +62,29 @@ if len(logs) < 2:
 # Both logs start at the same frame when they're of the same state, so compare them frame by frame from there
 a, b = logs
 count = min(len(a), len(b))
-print(f'\nThe first {count} frames of each, {window} at a time:')
-for start in range(0, count - window + 1, window):
-    x, y = a[start:start + window], b[start:start + window]
+if not count:
+    print('\nNo frames in common to compare')
+    sys.exit()
+# Compare a short pair over the frames both logs have.
+width = min(window, count)
+print(f'\nThe first {count} frames of each, {width} at a time:')
+for start in range(0, count - width + 1, width):
+    x, y = a[start:start + width], b[start:start + width]
     same = sum(f[2] == g[2] for f, g in zip(x, y))
     first, second = statistics.mean(f[0] for f in x), statistics.mean(g[0] for g in y)
-    print(f'  {start:6}: {first:.3f} ms and {second:.3f} ms, {second - first:+.3f}; {same} of {window} frames with the same '
+    print(f'  {start:6}: {first:.3f} ms and {second:.3f} ms, {second - first:+.3f}; {same} of {len(x)} frames with the same '
         f'polygons, {statistics.mean(f[2] for f in x):.0f} and {statistics.mean(g[2] for g in y):.0f} on average')
 
 # Only windows where every frame matches count as the same scene, so a stretch that drifted apart is left out
-matched = [i for start in range(0, count - window + 1, window)
-    if all(a[i][2] == b[i][2] for i in range(start, start + window)) for i in range(start, start + window)]
+matched = [i for start in range(0, count - width + 1, width)
+    if all(a[i][2] == b[i][2] for i in range(start, start + width)) for i in range(start, start + width)]
 if matched:
     first, second = statistics.mean(a[i][0] for i in matched), statistics.mean(b[i][0] for i in matched)
+    change = f' ({(second / first - 1) * 100:+.2f}%)' if first else ''
     print(f'\n{len(matched)} frames in windows that match throughout: {first:.3f} ms and {second:.3f} ms, '
-        f'{second - first:+.3f} ms ({(second / first - 1) * 100:+.2f}%)')
+        f'{second - first:+.3f} ms{change}')
+elif count < window:
+    print(f'\nThe {count} frames compared are less than one {window}-frame window and do not match throughout, '
+        f'so there is no matched average')
 else:
     print('\nNo window matches throughout, so the two logs are not of the same scenes')
