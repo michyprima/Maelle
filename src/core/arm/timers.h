@@ -50,5 +50,8 @@ private:
     uint16_t tmCntL[4] = {};
     uint16_t tmCntH[4] = {};
 
+    // Whether a timer is running on the scheduler, instead of counting the previous timer's overflows
+    bool scheduled(int timer) { return (tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2))); }
+    void reload(int timer);
     uint16_t counter(int timer);
 };

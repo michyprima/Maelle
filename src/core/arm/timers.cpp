@@ -44,11 +44,13 @@ void Timers::resetCycles() {
 }
 
 void Timers::overflow(int timer) {
-    // Ensure the timer is enabled and the end cycle is correct if not in count-up mode
-    // The end cycle check ensures that if a timer was changed while running, outdated events are ignored
-    if (!(tmCntH[timer] & BIT(7)) || ((timer == 0 || !(tmCntH[timer] & BIT(2)))
-        && endCycles[timer] != core->globalCycles)) return;
+    // Handle a scheduled overflow, ensuring the timer is enabled, not in count-up mode, and the end cycle is correct
+    // These checks ensure that if a timer was changed while running, outdated events are ignored
+    if (scheduled(timer) && endCycles[timer] == core->globalCycles)
+        reload(timer);
+}
 
+void Timers::reload(int timer) {
     // Reload the timer and schedule another overflow if not in count-up mode
     timers[timer] = tmCntL[timer];
     if (timer == 0 || !(tmCntH[timer] & BIT(2))) {
@@ -69,8 +71,8 @@ void Timers::overflow(int timer) {
 
     // If the next timer has count-up timing enabled, tick it now
     // In count-up timing mode, the timer only ticks when the previous timer overflows
-    if (timer < 3 && (tmCntH[timer + 1] & BIT(2)) && ++timers[timer + 1] == 0)
-        overflow(timer + 1);
+    if (timer < 3 && (tmCntH[timer + 1] & BIT(7)) && (tmCntH[timer + 1] & BIT(2)) && ++timers[timer + 1] == 0)
+        reload(timer + 1);
 }
 
 void Timers::writeTmCntL(int timer, uint16_t mask, uint16_t value) {
@@ -80,9 +82,10 @@ void Timers::writeTmCntL(int timer, uint16_t mask, uint16_t value) {
 }
 
 void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value) {
-    // Update the current timer value if it's running on the scheduler
+    // Update the current timer value if it was running on the scheduler before this write
+    // In count-up mode the value is already current, and the end cycle is left over from something else
     bool dirty = false;
-    if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(value & BIT(2))))
+    if (scheduled(timer))
         timers[timer] = counter(timer);
 
     // Update the timer shift if the prescaler setting was changed
@@ -93,6 +96,10 @@ void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value) {
             shifts[timer] = shift;
             dirty = true;
         }
+
+        // A timer leaving count-up mode has no overflow scheduled yet
+        if (timer > 0 && (tmCntH[timer] & BIT(2)) && !(value & BIT(2)))
+            dirty = true;
     }
 
     // Reload the counter if the enable bit changes from 0 to 1
@@ -106,7 +113,7 @@ void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value) {
     tmCntH[timer] = (tmCntH[timer] & ~mask) | (value & mask);
 
     // Schedule a timer overflow if the timer changed and isn't in count-up mode
-    if (dirty && (tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2)))) {
+    if (dirty && scheduled(timer)) {
         core->schedule(SchedTask(TIMER9_OVERFLOW0 + (arm7 << 2) + timer), (0x10000 - timers[timer]) << shifts[timer]);
         endCycles[timer] = core->globalCycles + ((0x10000 - timers[timer]) << shifts[timer]);
     }
@@ -114,7 +121,7 @@ void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value) {
 
 uint16_t Timers::readTmCntL(int timer) {
     // Read the current timer value, updating it if it's running on the scheduler
-    if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2))))
+    if (scheduled(timer))
         timers[timer] = counter(timer);
     return timers[timer];
 }
