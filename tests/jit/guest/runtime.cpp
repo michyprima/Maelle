@@ -75,10 +75,15 @@ void __syscall_assert_func(const char *file, int line, const char *, const char 
     __syscall_exit(134);
 }
 
+// Programs that set guestClock have a clock of their own, which only goes forward when they ask for the time and when all
+// threads wait. Sleeps and timeouts then last as long as they say, and a run is the same every time
+bool guestClock = false;
+uint64_t guestNow = 1000000000000;
+
 int __syscall_clock_gettime(clockid_t, struct timespec *tp) {
     uint32_t ns[2];
-    host(GUEST_TIME, ns);
-    uint64_t t = (uint64_t(ns[0]) << 32) | ns[1];
+    if (!guestClock) host(GUEST_TIME, ns);
+    uint64_t t = guestClock ? guestNow += 100 : (uint64_t(ns[0]) << 32) | ns[1];
     tp->tv_sec = t / 1000000000;
     tp->tv_nsec = t % 1000000000;
     return 0;
@@ -103,7 +108,8 @@ struct __pthread_t {
     void *(*func)(void*);
     void *arg, *result;
     const void *waitOn; // What it waits for: a condition, a thread to end, or nothing
-    bool done;
+    uint64_t until; // With guestClock, when it stops waiting
+    bool done, timedOut;
     const void *tls[32];
     __pthread_t *next;
 };
@@ -147,6 +153,28 @@ static void fail(const char *text) {
 // Run the next thread that isn't waiting; returns false if there's none and this one waits with a timeout, which then
 // ends, and stops the run if it waits without one
 static bool schedule(bool timeout) {
+    while (guestClock) {
+        // The next thread that can run, this one if there's no other; when all wait, it's the time the first one waits for
+        uint64_t first = UINT64_MAX;
+        __pthread_t *t = current;
+        do {
+            t = t->next ? t->next : &mainThread;
+            if (t->done) continue;
+            if (t->waitOn && t->until > guestNow) {
+                if (t->until < first) first = t->until;
+                continue;
+            }
+            t->timedOut = t->waitOn;
+            t->waitOn = nullptr;
+            __pthread_t *from = current;
+            current = t;
+            if (t != from) guestSwitch(from->context, t->context);
+            return !current->timedOut;
+        }
+        while (t != current);
+        if (first == UINT64_MAX) fail("every thread is waiting\n");
+        guestNow = first;
+    }
     for (__pthread_t *t = current->next ? current->next : &mainThread; ; t = t->next ? t->next : &mainThread) {
         if (t == current) break;
         if (t->done || (t->waitOn && t->waitOn != SLEEPING)) continue;
@@ -196,6 +224,7 @@ int __syscall_thread_create(struct __pthread_t **thread, void *(*func)(void*), v
 void *__syscall_thread_join(struct __pthread_t *thread) {
     while (!thread->done) {
         current->waitOn = thread;
+        current->until = UINT64_MAX;
         schedule(false);
     }
     return thread->result;
@@ -210,8 +239,9 @@ void __syscall_thread_exit(void *value) {
 }
 struct __pthread_t *__syscall_thread_self() { return current; }
 
-int __syscall_nanosleep(const struct timespec*, struct timespec*) {
+int __syscall_nanosleep(const struct timespec *time, struct timespec*) {
     current->waitOn = SLEEPING;
+    current->until = guestNow + (time ? time->tv_sec * 1000000000ull + time->tv_nsec : 1000);
     schedule(false);
     return 0;
 }
@@ -232,7 +262,8 @@ int __syscall_tls_delete(uint32_t) { return 0; }
 static void acquire(_LOCK_T *lock) {
     while (*lock && *lock != (uintptr_t)current) {
         current->waitOn = SLEEPING;
-        if (!schedule(false)) fail("waited on a lock that no other thread can free\n");
+        current->until = guestNow + 1000;
+        if (!schedule(false) && !guestClock) fail("waited on a lock that no other thread can free\n");
     }
     *lock = (uintptr_t)current;
 }
@@ -273,6 +304,7 @@ int __syscall_cond_broadcast(_COND_T *cond) { wake(cond); return 0; }
 
 static int condWait(_COND_T *cond, uint64_t timeout) {
     current->waitOn = cond;
+    current->until = timeout > UINT64_MAX - guestNow ? UINT64_MAX : guestNow + timeout;
     return schedule(timeout != UINT64_MAX) ? 0 : ETIMEDOUT;
 }
 int __syscall_cond_wait(_COND_T *cond, _LOCK_T *lock, uint64_t timeout) {
@@ -373,6 +405,46 @@ static int fileTruncate(struct _reent *r, void *file, off_t len) {
 
 static int fileSync(struct _reent*, void*) { return 0; }
 
+// A folder's names are all read when it's opened
+struct Folder { char *names; const char *next; };
+static DIR_ITER *folderOpen(struct _reent *r, DIR_ITER *it, const char *path) {
+    int32_t size = host(GUEST_LIST, path, (char*)nullptr, 0);
+    if (size < 0) {
+        r->_errno = ENOENT;
+        return nullptr;
+    }
+    Folder *folder = (Folder*)it->dirStruct;
+    folder->names = (char*)calloc(size + 1, 1);
+    host(GUEST_LIST, path, folder->names, size);
+    folder->next = folder->names;
+    return it;
+}
+static int folderReset(struct _reent*, DIR_ITER *it) {
+    Folder *folder = (Folder*)it->dirStruct;
+    folder->next = folder->names;
+    return 0;
+}
+static int folderNext(struct _reent *r, DIR_ITER *it, char *name, struct stat *st) {
+    Folder *folder = (Folder*)it->dirStruct;
+    const char *end = strchr(folder->next, '\n');
+    if (!end) {
+        r->_errno = ENOENT;
+        return -1;
+    }
+    size_t length = end - folder->next;
+    bool inner = length && end[-1] == '/';
+    length -= inner;
+    memcpy(name, folder->next, length);
+    name[length] = 0;
+    if (st) {
+        memset(st, 0, sizeof(*st));
+        st->st_mode = inner ? (S_IFDIR | 0777) : (S_IFREG | 0666);
+    }
+    folder->next = end + 1;
+    return 0;
+}
+static int folderClose(struct _reent*, DIR_ITER *it) { free(((Folder*)it->dirStruct)->names); return 0; }
+
 static devoptab_t hostFiles = []() {
     devoptab_t tab = {};
     tab.name = "host";
@@ -389,6 +461,11 @@ static devoptab_t hostFiles = []() {
     tab.mkdir_r = pathMkdir;
     tab.ftruncate_r = fileTruncate;
     tab.fsync_r = fileSync;
+    tab.dirStateSize = sizeof(Folder);
+    tab.diropen_r = folderOpen;
+    tab.dirreset_r = folderReset;
+    tab.dirnext_r = folderNext;
+    tab.dirclose_r = folderClose;
     return tab;
 }();
 

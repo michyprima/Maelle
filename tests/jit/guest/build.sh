@@ -32,9 +32,17 @@ guestInclude="-I$here/include"
 # don't have; the sound hash, out.wav and the ring's dry count are then empty
 audioCapture="-DFRAME_LOG -DAUDIO_CAPTURE"
 [ "$JIT_GUEST_NOAUDIO" != 1 ] || audioCapture=
+# JIT_GUEST_GPU=1 adds the GPU 3D renderer as it is, drawing with the simulated GPU of tests/gpu3d/sim, for game.cpp's gpu
+sim="$here/../../gpu3d/sim" ui="$here/../../../src/ui/console"
+gpu=()
+# JIT_GUEST_UI=1 builds the whole app that way, with tests/gpu3d/sim/ui.cpp in place of game.cpp
+if [ "$JIT_GUEST_UI" = 1 ]; then JIT_GUEST_GPU=1 JIT_GUEST_NOAUDIO=1 JIT_GUEST_MAIN=${JIT_GUEST_MAIN:-$sim/ui.cpp} audioCapture=; fi
+if [ "$JIT_GUEST_GPU" = 1 ]; then gpu=(-DGUEST_GPU "-I$sim"); JIT_GUEST_WUT=1
+    [ "$JIT_GUEST_UI" != 1 ] || gpu+=(-DGUEST_UI)
+    guestInclude="-I$here/include-wut -idirafter $DEVKITPRO/wut/include"; fi
 dirs=$(cd "$core"; find . -type d -not -path './faad2*' -not -path './net/libslirp*' | sed "s|^\.|-I$core|")
 flags="-g -Ofast -fno-allow-store-data-races -flto -ffunction-sections $machine -DENDIAN_BIG -DNO_FDOPEN -DLOG_LEVEL=0
-    -DJIT_GUEST $audioCapture $JIT_TEST_CFLAGS $JIT_GUEST_CFLAGS -I$here $guestInclude $dirs -w"
+    -DJIT_GUEST $audioCapture $JIT_TEST_CFLAGS $JIT_GUEST_CFLAGS ${gpu[*]} -I$here $guestInclude $dirs -w"
 faad="-g -O2 -w -ffunction-sections $machine -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRINGS_H=1
     -DHAVE_SYS_STAT_H=1 -DHAVE_SYS_TYPES_H=1 -DHAVE_LRINTF=1 -DPACKAGE_VERSION=\"2.11.4\" -DAPPLY_DRC -DLC_ONLY_DECODER
     -DDISABLE_SBR -I$core/faad2"
@@ -42,8 +50,8 @@ faad="-g -O2 -w -ffunction-sections $machine -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1
 # Everything again when a header or the flags change, otherwise only what's newer than its object
 stamp="$out/obj/flags"
 if [ "$(cat "$stamp" 2>/dev/null)" != "$flags" ] ||
-    [ -n "$(find "$core" "$here" "$here/../shim/coreinit" -name '*.h' -newer "$stamp" 2>/dev/null | head -1)" ]; then
-    rm -f "$out"/obj/*.o
+    [ -n "$(find "$core" "$here" "$here/../shim/coreinit" "$sim" -name '*.h' -newer "$stamp" 2>/dev/null | head -1)" ]; then
+    for obj in "$out"/obj/*.o; do [ ! -f "$obj" ] || rm -f "$obj"; done
 fi
 pids=()
 build() {
@@ -67,15 +75,58 @@ done
 for f in $(cd "$core/faad2"; ls *.c); do
     build "$core/faad2/$f" "$out/obj/faad2_${f%.c}.o" "$bin/powerpc-eabi-gcc" $faad
 done
-build "$here/../game.cpp" "$out/obj/game.o" "$bin/powerpc-eabi-g++" $flags
+# JIT_GUEST_MAIN has another program in place of game.cpp, which is tests/gpu3d/sim/check.cpp
+app=(-D__WIIU__ -D__WUT__ "-I$out" "-I$ui" "-I$ui/.." "-I$ui/../../../savesync/common" -idirafter "$DEVKITPRO/portlibs/wiiu/include")
+[ "$JIT_GUEST_UI" = 1 ] || app=()
+build "${JIT_GUEST_MAIN:-$here/../game.cpp}" "$out/obj/game.o" "$bin/powerpc-eabi-g++" $flags "${app[@]}"
 build "$here/runtime.cpp" "$out/obj/runtime.o" "$bin/powerpc-eabi-g++" $flags
 if [ "$JIT_GUEST_WUT" = 1 ]; then build "$here/wut_stubs.cpp" "$out/obj/wut_stubs.o" "$bin/powerpc-eabi-g++" $flags; else rm -f "$out/obj/wut_stubs.o"; fi
 build "$here/network.cpp" "$out/obj/network.o" "$bin/powerpc-eabi-g++" $flags -D__WIIU__ -D__WUT__ -idirafter "$DEVKITPRO/wut/include"
 build "$here/../shim/slirp.c" "$out/obj/slirp.o" "$bin/powerpc-eabi-gcc" -O2 -w $machine
+libs=()
+if [ "$JIT_GUEST_GPU" != 1 ]; then rm -f "$out/obj/gpu_shaders.o" "$out/obj/gpu_guest.o" "$out/obj/gpu_gx2.o" "$out/obj/gpu_renderer.o"; else
+    build "$ui/gpu3d_wiiu.cpp" "$out/obj/gpu_renderer.o" "$bin/powerpc-eabi-g++" $flags -D__WIIU__ -D__WUT__
+    build "$sim/guest.cpp" "$out/obj/gpu_guest.o" "$bin/powerpc-eabi-g++" $flags -fno-lto
+    build "$sim/gx2.cpp" "$out/obj/gpu_gx2.o" "$bin/powerpc-eabi-g++" $flags -D__WIIU__ -D__WUT__
+    if [ "$JIT_GUEST_UI" = 1 ]; then
+        # Use the same offline manual fallback and MiGoomba variant as the console build.
+        manual="$ui/../../../build-manual"
+        [ -f "$manual/manual_pages.cpp" ] || python3 "$ui/manual.py" "$manual/wiki" "$manual/manual_pages.cpp"
+        [ -f "$ui/migoomba/Makefile" ] || { echo "MiGoomba is missing: run git submodule update --init"; exit 1; }
+        make -C "$ui/migoomba" DEVKITARM="${DEVKITARM:-$DEVKITPRO/devkitARM}" VARIANT=maelle
+        printf '#define MAELLE_VERSION "simulated"\n#define MAELLE_BUILT "simulated"\n#define MAELLE_DEV 0\n' > "$out/version.h"
+        for f in "$ui"/*.cpp "$ui"/../*.cpp "$ui"/../../../savesync/common/*.cpp "$manual/manual_pages.cpp"; do
+            case $f in */main_wiiu.cpp|*/gpu3d_wiiu.cpp) continue ;; esac
+            build "$f" "$out/obj/ui_$(basename "$f" .cpp).o" "$bin/powerpc-eabi-g++" $flags "${app[@]}"
+        done
+    fi
+    for f in "$ui"/shaders/*.gsh ${JIT_GUEST_MAIN:+"$sim"/shaders/check*.gsh}; do
+        case $f in */gpu3d*|*/check*) ;; *) [ "$JIT_GUEST_MAIN" ] || continue ;; esac
+        n=$(basename "$f" .gsh)
+        printf '.section .rodata\n.balign 32\n.global %s_gsh\n%s_gsh:\n.incbin "%s"\n' "$n" "$n" "$f"
+    done > "$out/shaders.s"
+    if [ "$JIT_GUEST_UI" = 1 ]; then
+        # Under the names that ld and bin2o give them; forwarders can't be made here, so their program is empty
+        data() { printf '.balign 32\n.global %s\n%s:\n.incbin "%s"\n.global %s\n%s:\n' "$1" "$1" "$3" "$2" "$2"; }
+        for f in "$ui"/images/*.bmp; do n=_binary_src_ui_console_images_$(basename "$f" .bmp)_bmp; data ${n}_start ${n}_end "$f"; done >> "$out/shaders.s"
+        data migoomba_maelle_gba migoomba_maelle_gba_end "$ui/migoomba/migoomba_maelle.gba" >> "$out/shaders.s"
+        data icon_tga_gz icon_tga_gz_end "$ui/forwarder/icon.tga.gz" >> "$out/shaders.s"
+        : > "$out/forwarder.rpx"; data forwarder_rpx forwarder_rpx_end "$out/forwarder.rpx" >> "$out/shaders.s"
+    fi
+    build "$out/shaders.s" "$out/obj/gpu_shaders.o" "$bin/powerpc-eabi-gcc" $machine
+    # Only WHB's shader loading comes from libwut; everything it needs is in guest.cpp
+    (cd "$out"; "$bin/powerpc-eabi-ar" x "$DEVKITPRO/wut/lib/libwut.a" gfx_shader.o gfd.o gfx.o)
+    libs=("$out/gfx_shader.o" "$out/gfd.o")
+    [ "$JIT_GUEST_UI" != 1 ] || libs+=("$out/gfx.o") # And its setup and drawing of the displays
+fi
 for p in "${pids[@]}"; do wait "$p" || { echo "guest build failed"; exit 1; }; done
 echo "$flags" > "$stamp"
-"$bin/powerpc-eabi-g++" -g -Ofast -flto=auto -Wno-odr $machine $JIT_TEST_LDFLAGS "$out"/obj/*.o -Wl,-Ttext-segment=0x02200000 -o "$out/guest.elf"
+"$bin/powerpc-eabi-g++" -g -Ofast -flto=auto -Wno-odr $machine $JIT_TEST_LDFLAGS "$out"/obj/*.o "${libs[@]}" -Wl,-Ttext-segment=0x02200000 -o "$out/guest.elf"
 
-if [ ! -e "$out/host" ] || [ "$here/host.cpp" -nt "$out/host" ] || [ "$here/layout.h" -nt "$out/host" ]; then
-    clang++ -std=c++17 -O2 -w -I"$here" -I"$uni/include" "$here/host.cpp" -L"$uni/build" -lunicorn -Wl,-rpath,"$uni/build" -o "$out/host"
+hostSources=("$here/host.cpp"); [ "$JIT_GUEST_GPU" != 1 ] || hostSources+=("$sim/latte.cpp")
+hostFlags="$uni ${gpu[*]}"
+if [ ! -e "$out/host" ] || [ "$(cat "$out/host.flags" 2>/dev/null)" != "$hostFlags" ] ||
+    [ -n "$(find "${hostSources[@]}" "$here/layout.h" "$sim"/*.h -newer "$out/host")" ]; then
+    clang++ -std=c++17 -O2 -w "${gpu[@]}" -I"$here" -I"$uni/include" "${hostSources[@]}" -L"$uni/build" -lunicorn -lz -Wl,-rpath,"$uni/build" -o "$out/host"
+    echo "$hostFlags" > "$out/host.flags"
 fi

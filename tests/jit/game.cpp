@@ -25,6 +25,9 @@
 #undef protected
 #undef private
 #include "settings.h"
+#ifdef GUEST_GPU
+void initGpu3D(); // The GPU 3D renderer, with the simulated GPU of tests/gpu3d/sim
+#endif
 
 #ifdef ROM_TEST
 #include "rom_test.h"
@@ -757,10 +760,56 @@ static void writeProfile() {
     unlink(PGO_LOCK);
 }
 #endif
+static void write3D(const std::string &path) {
+    // Write all a 3D renderer uses to draw a frame, as big-endian words and then the texture and palette memory, for
+    // tests/gpu3d/sim's check to draw it again without the game
+    FILE *file = fopen(path.c_str(), "wb");
+    if (!file) fatal("couldn't write %s", path.c_str());
+    auto put = [&](uint32_t v) {
+        uint8_t b[4] = { uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v) };
+        fwrite(b, 1, 4, file);
+    };
+    Gpu3D &gpu = core->gpu3D;
+    Gpu3DRenderer &r = core->gpu3DRenderer;
+    uint32_t vertices = 0;
+    for (int i = 0; i < gpu.polygonCountOut; i++)
+        vertices = std::max<uint32_t>(vertices, gpu.polygonsOut[i].vertices + gpu.polygonsOut[i].size);
+    put(0x4D334431); // M3D1
+    put(r.getScale());
+    put(gpu.polygonCountOut);
+    put(vertices);
+    for (int i = 0; i < gpu.polygonCountOut; i++) {
+        _Polygon &p = gpu.polygonsOut[i];
+        put(p.textureAddr);
+        put(p.paletteAddr);
+        put((p.sizeS << 16) | p.sizeT);
+        put((p.vertices << 16) | (p.size << 8) | uint8_t(p.wShift));
+        put((p.textureFmt << 24) | (p.mode << 16) | (p.alpha << 8) | p.id);
+        put(p.repeatS | (p.repeatT << 1) | (p.flipS << 2) | (p.flipT << 3) | (p.transparent0 << 4) | (p.wBuffer << 5) |
+            (p.crossed << 6) | (p.clockwise << 7) | (p.transNewDepth << 8) | (p.depthTestEqual << 9) | (p.fog << 10));
+    }
+    for (uint32_t i = 0; i < vertices; i++) {
+        Vertex &v = gpu.verticesOut[i];
+        for (uint32_t word: { uint32_t(v.x), uint32_t(v.y), uint32_t(v.z), uint32_t(v.w), uint32_t(uint16_t(v.s) << 16) | uint16_t(v.t), v.color })
+            put(word);
+    }
+    put(r.readDisp3DCnt());
+    put(r.getClearColor());
+    put((r.getClearDepth() << 16) | r.getClearImageOffset());
+    put(r.getFogColor());
+    put((r.getFogOffset() << 16) | r.getAlphaTestRef());
+    for (int i = 0; i < 8; i++) put(r.getEdgeColor(i));
+    for (int i = 0; i < 32; i++) put((r.getToon(i) << 16) | r.getFogTable(i));
+    Memory &memory = core->memory;
+    for (auto *slot: memory.tex3D) { put(slot != nullptr); if (slot) fwrite(slot, 1, 0x20000, file); }
+    for (auto *slot: memory.pal3D) { put(slot != nullptr); if (slot) fwrite(slot, 1, 0x4000, file); }
+    fclose(file);
+}
+
 int main(int argc, char **argv) {
     if (argc < 5) {
         printf("Usage: game <system files folder> <NDS or GBA ROM, or - for none> <interp|portable|native|clear|set> <frames> [fast] [dsi] [firmware] [press=N] "
-            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [slot2=N] [state=save:load] [statefile=path] [save=path] [bestates=path:N,...] [from=N] [countfrom=N] [headphones=N] [lid=close:open] [results=path] [ram=path] [melondump=path] [dump=address:size:path] [dump9=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [drags=frame:x1:y1:x2:y2:frames,...] [wifi] [realtime] [live] [window] [input] [exact] [profile9] [highres|highres=3|highres=4] [scale=frame:factor] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
+            "[start=N] [touch=N] [trace=frame] [ppm=path] [shots=N] [sd=path] [dsplle] [mictone=Hz[:amplitude]] [micfile=path:frame] [blow=from:to] [frameskip=N] [slot2=N] [state=save:load] [statefile=path] [save=path] [bestates=path:N,...] [record3d=path:N,...] [from=N] [countfrom=N] [headphones=N] [lid=close:open] [results=path] [ram=path] [melondump=path] [dump=address:size:path] [dump9=address:size:path] [audio] [wav=path] [ring] [ringwav=path] [late=frame:refreshes,...] [keys=frame:key,...] [taps=frame:x:y,...] [drags=frame:x1:y1:x2:y2:frames,...] [wifi] [realtime] [live] [window] [input] [exact] [profile9] [highres|highres=3|highres=4] [gpu|gpu=1] [scale=frame:factor] [worker3d] [romtest=path] [keepram=path] [resetram=path]\n");
         return 2;
     }
     std::string files = argv[1], mode = argv[3];
@@ -769,9 +818,11 @@ int main(int argc, char **argv) {
     std::string micFile;
     bool fast = false, dsi = false, firmware = false, window = false, wifi = false, realtime = false, input = false;
     bool threads = false, worker3D = false, stress = false, audio = false;
-    int highRes = 0;
+    int highRes = 0, gpu = 0;
     std::vector<std::pair<int, int>> scaleChanges;
     bool ring = false;
+    std::string frames3D; // Where to record what the 3D renderer gets, and in which frames
+    std::vector<int> record3D;
     std::string beStates; // Where to write the big-endian states, and before which frames
     std::vector<int> beFrames;
     std::string ppm, results, ramFile, wav, ringWav, sdImage, romtest, stateFile, saveFile, keepRam, resetRam, melonFile;
@@ -804,6 +855,7 @@ int main(int argc, char **argv) {
             scaleChanges.emplace_back(frame, scale);
         }
         else if (arg == "highres") highRes = 1;
+        else if (arg == "gpu" || arg == "gpu=1") gpu = 1 + (arg.back() == '1'); // GPU 3D, simulated, with DS-Style AA or Multisample
         else if (arg == "highres=3" || arg == "highres=4") highRes = arg.back() - '1';
         else if (arg == "audio") audio = true; // Mix the sound, and print a hash of it after the memory
         else if (arg == "vramstress") stress = true; // Only run the VRAM test, see vramStress
@@ -841,6 +893,11 @@ int main(int argc, char **argv) {
             size_t colon = arg.find(':');
             beStates = arg.substr(9, colon - 9);
             for (const char *c = arg.c_str() + colon; *c == ':' || *c == ',';) beFrames.push_back(strtol(c + 1, (char**)&c, 10));
+        }
+        else if (arg.rfind("record3d=", 0) == 0) { // What the 3D renderer gets in each frame N given, as path.N, see write3D
+            size_t colon = arg.find(':');
+            frames3D = arg.substr(9, colon - 9);
+            for (const char *c = arg.c_str() + colon; *c == ':' || *c == ',';) record3D.push_back(strtol(c + 1, (char**)&c, 10));
         }
         else if (arg.rfind("from=", 0) == 0) stateLoad = from = atoi(arg.c_str() + 5); // Start at frame N, from statefile=
         else if (arg.rfind("countfrom=", 0) == 0) countFrom = atoi(arg.c_str() + 10); // Profiled builds: count from frame N
@@ -973,6 +1030,16 @@ int main(int argc, char **argv) {
     Settings::fast2D = threads;
     Settings::highRes3D = highRes;
     Settings::hardware3D = 0;
+    if (gpu) {
+#ifdef GUEST_GPU
+        Settings::hardware3D = 1;
+        Settings::gpuAntiAlias = gpu - 1;
+        initGpu3D();
+        if (!Gpu3DRenderer::hardware) fatal("the GPU 3D renderer didn't start");
+#else
+        fatal("gpu needs a gcc- mode built with JIT_GUEST_GPU=1");
+#endif
+    }
     Settings::screenFilter = 0;
     Settings::wifi = wifi;
     Rtc::fixedTime = 1767225600; // 2026-01-01
@@ -1068,6 +1135,16 @@ int main(int argc, char **argv) {
             }
         }
         scanline();
+    };
+
+    // The scanline the 3D renderer is called at, when it's given everything it draws the next frame from
+    static std::function<void()> scanline3D = core->tasks[NDS_SCANLINE256];
+    if (!record3D.empty()) core->tasks[NDS_SCANLINE256] = [&]() {
+        if (core->gpu.vCount == 263 - 48 && std::find(record3D.begin(), record3D.end(), frameNow) != record3D.end()) {
+            core->gpu3D.finishSwap();
+            write3D(frames3D + "." + std::to_string(frameNow));
+        }
+        scanline3D();
     };
 
     // GBA mode has its own scanline task and only the ARM7 runs, so trace that with its interrupt state

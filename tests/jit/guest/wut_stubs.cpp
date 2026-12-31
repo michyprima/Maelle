@@ -35,13 +35,15 @@ OSTick OSGetSystemTick() {
 
 uint32_t OSGetCoreId() { return 1; }
 OSThread *OSGetCurrentThread() { static OSThread thread; return &thread; }
+#ifndef GUEST_GPU // The simulated GPU has its own, see tests/gpu3d/sim/guest.cpp
 BOOL OSCreateThread(OSThread*, OSThreadEntryPointFn, int32_t, void*, void*, uint32_t, int32_t, OSThreadAttributes) {
     return FALSE;
 }
+BOOL OSJoinThread(OSThread*, int*) { return TRUE; }
+#endif
 OSThreadDeallocatorFn OSSetThreadDeallocator(OSThread*, OSThreadDeallocatorFn) { return nullptr; }
 BOOL OSSetThreadRunQuantum(OSThread*, uint32_t) { return TRUE; }
 int32_t OSResumeThread(OSThread*) { return 0; }
-BOOL OSJoinThread(OSThread*, int*) { return TRUE; }
 BOOL OSSetThreadPriority(OSThread*, int32_t) { return TRUE; }
 void OSSetThreadName(OSThread*, const char*) {}
 

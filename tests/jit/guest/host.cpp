@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <dirent.h>
 #include <fcntl.h>
 #include <string>
 #include <unordered_map>
@@ -14,6 +16,10 @@
 #include <vector>
 #include <unicorn/unicorn.h>
 #include "layout.h"
+#ifdef GUEST_GPU
+#include <sys/mman.h>
+#include "latte.h"
+#endif
 
 static uc_engine *uc;
 static int exitCode = -1;
@@ -161,6 +167,25 @@ static void hookCall(uc_engine*, uint64_t address, uint32_t, void*) {
         case GUEST_RENAME: result = rename(guestString(a).c_str(), guestString(b).c_str()); break;
         case GUEST_MKDIR: result = mkdir(guestString(a).c_str(), 0755); break;
         case GUEST_TRUNCATE: result = ftruncate(a, b); break;
+        case GUEST_LIST: {
+            // Sorted, so runs don't depend on the host's order
+            DIR *dir = opendir(guestString(a).c_str());
+            if (!dir) { result = -1; break; }
+            std::vector<std::string> names;
+            while (dirent *entry = readdir(dir)) {
+                std::string name = entry->d_name;
+                struct stat st;
+                if (name == "." || name == ".." || stat((guestString(a) + "/" + name).c_str(), &st)) continue;
+                names.push_back(name + (S_ISDIR(st.st_mode) ? "/" : ""));
+            }
+            closedir(dir);
+            std::sort(names.begin(), names.end());
+            std::string all;
+            for (const std::string &name : names) all += name + "\n";
+            uc_mem_write(uc, b, all.data(), std::min<size_t>(all.size(), c));
+            result = all.size();
+            break;
+        }
         case GUEST_TIME: {
             uint64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -195,6 +220,24 @@ static void hookCall(uc_engine*, uint64_t address, uint32_t, void*) {
     setReg(UC_PPC_REG_3, result);
 }
 
+#ifdef GUEST_GPU
+// With the GPU simulated, guest memory is one block here, so the GPU can use it directly
+static uint8_t *guestMemory;
+
+static void hookGpu(uc_engine*, uint64_t address, uint32_t, void*) {
+    GuestArgs args = {};
+    uint32_t call = (address - GUEST_GX2_CALLS) / 4;
+    for (int i = 0; i < 8; i++) args.r[i] = reg(UC_PPC_REG_3 + i);
+    for (int i = 0; i < 8; i++) uc_reg_read(uc, UC_PPC_REG_FPR1 + i, &args.f[i]);
+    args.stack = reg(UC_PPC_REG_1) + 8;
+    args.result[0] = args.r[0];
+    args.result[1] = args.r[1];
+    latteCall(call, args);
+    setReg(UC_PPC_REG_3, args.result[0]);
+    setReg(UC_PPC_REG_4, args.result[1]);
+}
+#endif
+
 static bool hookBadMemory(uc_engine*, uc_mem_type type, uint64_t address, int size, int64_t, void*) {
     fatal("bad memory %s of %d bytes at %08llX, PC %08X, LR %08X", (type == UC_MEM_FETCH_UNMAPPED ||
         type == UC_MEM_FETCH_PROT) ? "fetch" : (type == UC_MEM_WRITE_UNMAPPED || type == UC_MEM_WRITE_PROT) ? "write" : "read",
@@ -205,7 +248,12 @@ static bool hookBadMemory(uc_engine*, uc_mem_type type, uint64_t address, int si
 static void map(uint32_t start, uint32_t end, uint32_t perms, const char *what) {
     start &= ~0xFFF;
     end = (end + 0xFFF) & ~0xFFF;
-    if (uc_mem_map(uc, start, end - start, perms) != UC_ERR_OK) fatal("couldn't map %s at %08X-%08X", what, start, end);
+#ifdef GUEST_GPU
+    if (uc_mem_map_ptr(uc, start, end - start, perms, guestMemory + start) != UC_ERR_OK)
+#else
+    if (uc_mem_map(uc, start, end - start, perms) != UC_ERR_OK)
+#endif
+        fatal("couldn't map %s at %08X-%08X", what, start, end);
 }
 
 int main(int argc, char **argv) {
@@ -223,6 +271,11 @@ int main(int argc, char **argv) {
 
     if (uc_open(UC_ARCH_PPC, uc_mode(UC_MODE_PPC32 | UC_MODE_BIG_ENDIAN), &uc) != UC_ERR_OK) fatal("couldn't start Unicorn");
     uc_ctl_set_cpu_model(uc, UC_CPU_PPC32_750_V3_1);
+
+#ifdef GUEST_GPU
+    guestMemory = (uint8_t*)mmap(nullptr, GUEST_ARGS + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (guestMemory == MAP_FAILED) fatal("no memory for the guest");
+#endif
 
     // The program's segments, code that runs mapped executable and the rest not, since Unicorn watches executable pages
     // for code being written over, which slows every write to them
@@ -246,6 +299,14 @@ int main(int argc, char **argv) {
     std::vector<uint8_t> blr(GUEST_CALLS * 4);
     for (size_t i = 0; i < blr.size(); i += 4) memcpy(&blr[i], "\x4E\x80\x00\x20", 4);
     uc_mem_write(uc, GUEST_HOST_CALLS, blr.data(), blr.size());
+
+#ifdef GUEST_GPU
+    latteInit(guestMemory);
+    map(GUEST_GX2_CALLS, GUEST_GX2_CALLS + GX2_CALL_COUNT * 4, UC_PROT_ALL, "the GX2 calls");
+    for (int i = 0; i < GX2_CALL_COUNT; i++) uc_mem_write(uc, GUEST_GX2_CALLS + i * 4, "\x4E\x80\x00\x20", 4);
+    uc_hook gpu;
+    uc_hook_add(uc, &gpu, UC_HOOK_CODE, (void*)hookGpu, nullptr, GUEST_GX2_CALLS, GUEST_GX2_CALLS + GX2_CALL_COUNT * 4 - 1);
+#endif
 
     // The arguments, as pointers then the strings
     uint32_t args = GUEST_ARGS, strings = GUEST_ARGS + 4 * argc;

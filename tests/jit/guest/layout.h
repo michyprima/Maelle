@@ -5,6 +5,7 @@
 #define GUEST_CODEGEN 0x00100000
 #define GUEST_CODEGEN_SIZE 0x2000000
 #define GUEST_HOST_CALLS 0x00010000 // A blr per call, watched by the host
+#define GUEST_GX2_CALLS 0x00020000 // The same for GX2, with the simulated GPU of tests/gpu3d/sim
 #define GUEST_TEXT 0x02200000 // Where the program is linked
 #define GUEST_HEAP_END 0x40000000
 #define GUEST_STACK 0x50000000 // 8 MB, with the arguments above it
@@ -30,6 +31,7 @@ enum {
     GUEST_TRUNCATE, // fd, size
     GUEST_TIME, // two words to fill with nanoseconds, high first
     GUEST_ZONE, // buffer, size -> the host's time zone as a POSIX TZ string, empty if unknown
+    GUEST_LIST, // folder, buffer, size -> size of its names, each with a / after it if it's a folder, and a newline; -1 if missing
     GUEST_CALLS
 };
 

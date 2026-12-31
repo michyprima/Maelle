@@ -1,0 +1,23 @@
+; $MODE = "UniformBlock"
+; $UNIFORM_BLOCKS[0].name = "scales"
+; $UNIFORM_BLOCKS[0].offset = 2
+; $UNIFORM_BLOCKS[0].size = 256
+; $UNIFORM_BLOCKS[1].name = "sums"
+; $UNIFORM_BLOCKS[1].offset = 0
+; $UNIFORM_BLOCKS[1].size = 256
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; The interpolated value, scaled by one uniform block and added to another
+00 ALU: ADDR(32) CNT(8) KCACHE0(CB2:0-15) KCACHE1(CB0:0-15)
+    0  x: MUL R0.x, R0.x, KC0[0].x
+       y: MUL R0.y, R0.y, KC0[0].y
+       z: MUL R0.z, R0.z, KC0[0].z
+       w: MUL R0.w, R0.w, KC0[0].w
+    1  x: ADD R0.x, R0.x, KC1[5].x
+       y: ADD R0.y, R0.y, KC1[5].y
+       z: ADD R0.z, R0.z, KC1[5].z
+       w: ADD R0.w, R0.w, KC1[5].w
+01 EXP_DONE: PIX0, R0
+END_OF_PROGRAM

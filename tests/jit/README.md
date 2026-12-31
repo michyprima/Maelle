@@ -126,6 +126,8 @@ way is compared with the first. Options are:
   Mac's build swaps them to), and `from=F` with `statefile=` to start at frame F from such a state, for the console's build
   to carry on a run from there (`tests/pgo` runs stretches of games at once that way); `countfrom=F` makes a profiled build
   (`tests/pgo/generate.sh`'s) count only from frame F
+- `record3d=file:F,...` to save all that the 3D renderer draws from in each frame F to `file.F`: polygons, vertices at the
+  scale `highres` gives, registers, and the texture and palette memory. `tests/gpu3d/sim`'s check draws these again
 - `melondump=file` with `state=`, in DS mode, to save the machine right after the state loads, for `tests/melonds` to carry
   on from in melonDS
 
@@ -174,6 +176,9 @@ prefetching, take turns, only switching when one waits, so a run goes the same w
 file, there being no thread to load it into memory on, which doesn't change what the game sees. The window and Wi-Fi
 need the Mac's build, as do `clear` and `set`, which need its changes to the core. It needs devkitPPC, and builds in
 `$TMPDIR/maelle-jit-test-gcc`, or `JIT_TEST_GCC_BUILD`.
+
+`JIT_GUEST_GPU=1` adds the GPU 3D renderer to these modes, drawing with a simulated GPU when `gpu` or `gpu=1` is given; see
+`tests/gpu3d/sim/README.md` for what that can and can't show.
 
 What's still left to the console is the CPU itself: Unicorn's PowerPC 750 keeps its caches coherent and has no timing, so
 generated code that isn't flushed to the instruction cache, and anything to do with speed, still only show there.
